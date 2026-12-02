@@ -173,11 +173,11 @@ Change, add, or remove feedback actions:
 
 ```toml
 [[modules.feedback.actions]]
-id = "verbose"                 # existing: change just the label
-label = "Shorter, please"
+id = "discuss"                 # existing: change just the label
+label = "Ask"
 
 [[modules.feedback.actions]]
-id = "unclear"                 # remove
+id = "delete"                  # remove
 enabled = false
 
 [[modules.feedback.actions]]
@@ -188,9 +188,48 @@ key = "n"                      # Alt+N in window mode, N in bar mode
 tone = "ok"                    # neutral | accent | ok | warn | danger | violet
 comment = "optional"           # none | optional | required
 learn = "none"                 # none | ask (propose a writing rule; saved only if the user agrees) | global | project (the same, suggesting that scope)
+reply = false                  # true: the agent answers in the item's thread instead of editing, like Discuss
 instruction = "Add a source or link supporting this claim."
 # instruction_file = "prompts/cite.md"   # longer text, relative to this file
 ```
+
+The built-in actions are **Delete** and **Discuss**. Discuss is a `reply = true` action: instead of editing, the agent answers in the item's thread (`rapport feedback reply`), in at most three short sentences. The reader answers there, which makes it the agent's turn again, or resolves it. A thread the reader resolves changes nothing in the report: no new version, no change bar.
+
+The quick actions rapport had before Discuss (AI slop, Too verbose and Unclear), to switch any of them back on:
+
+```toml
+[[modules.feedback.actions]]
+id = "slop"
+label = "AI slop"
+icon = "🤖"
+key = "s"
+tone = "warn"
+comment = "optional"
+learn = "ask"
+instruction = "Rewrite this in plain, concise, simply worded language that is easy to follow and understand. Not unnecessarily descriptive or verbose: to the point and human-friendly. Keep the facts."
+
+[[modules.feedback.actions]]
+id = "verbose"
+label = "Too verbose"
+icon = "✂"
+key = "v"
+tone = "accent"
+comment = "optional"
+learn = "none"
+instruction = "Cut this to about half its length without losing information: drop restatement, filler, and throat-clearing."
+
+[[modules.feedback.actions]]
+id = "unclear"
+label = "Unclear"
+icon = "?"
+key = "u"
+tone = "violet"
+comment = "optional"
+learn = "none"
+instruction = "Make this easier to understand: say it more simply, define terms on first use, and add a short concrete example if that helps."
+```
+
+Items saved with an action that is no longer configured still list in `rapport feedback`, marked as such, with their comment.
 
 Selection behaviour: a slim icon bar instead of the window, no block handles, and the change bars (margin marks for what changed since the last feedback round) off until the reader switches them on:
 

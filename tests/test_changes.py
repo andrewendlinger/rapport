@@ -37,7 +37,7 @@ def round_one(report, edited):
     d = report(SRC)
     res = build(d)
     s = Store(d)
-    items = [comment(s, res.config, res.blocks, "Beta", actions=["verbose"]),
+    items = [comment(s, res.config, res.blocks, "Beta", actions=["discuss"]),     # discussed, then edited
              comment(s, res.config, res.blocks, "Gamma", actions=["delete"]),
              comment(s, res.config, res.blocks, "Inside", comment="say more"),
              s.add(make_item({"target": {"kind": "report"}, "comment": "times in UTC"}, res.config, res.blocks, 1),
@@ -66,6 +66,40 @@ def test_a_round_marks_edits_and_removals_with_their_items(report):
     assert beta["kind"] == "edited" and [r["quote"] for r in beta["added"]] == ["short."]
     assert beta["removed"] == ["far too long and wordy for what it says."]
     assert beta["added"][0]["prefix"] == "Beta is" and beta["added"][0]["suffix"] == ""
+
+
+def test_a_thread_the_reader_closes_makes_no_bar_and_claims_none(report):
+    d = report(SRC)
+    res = build(d)
+    s = Store(d)
+    ask = comment(s, res.config, res.blocks, "Beta", actions=["discuss"])
+    cut = comment(s, res.config, res.blocks, "Beta", comment="shorter")
+    (d / "report.md").write_text(SRC.replace("far too long and wordy for what it says", "short"))
+    new = build(d)
+    s.reply(ask["id"], "agent", "It's the only place that says why.")
+    s.close(ask["id"])
+    assert changes(d, new.blocks, s.items()) is None              # closed by the reader: no edit, no bars
+    s.resolve([cut["id"]], "cut it")
+    ch = changes(d, new.blocks, s.items())
+    assert [c["items"] for c in ch["changed"]] == [[cut["id"]]]
+    shown = ch
+    later = comment(s, new.config, new.blocks, "Delta", actions=["discuss"])      # the next round…
+    assert later["round"] == 2
+    s.reply(later["id"], "agent", "It stays: it's the conclusion.")
+    s.close(later["id"])
+    assert changes(d, new.blocks, s.items()) == shown             # …closed by the reader: round 1 is still shown
+
+
+def test_a_waiting_item_holds_no_round_open_and_an_answer_joins_the_next(report):
+    d = report(SRC)
+    res = build(d)
+    s = Store(d)
+    ask = comment(s, res.config, res.blocks, "Beta", actions=["discuss"])
+    s.reply(ask["id"], "agent", "Because it explains the cause.")       # the reader's turn
+    other = comment(s, res.config, res.blocks, "Gamma", comment="drop it")
+    assert (ask["round"], other["round"]) == (1, 2) and set(load_rounds(d)) == {"1", "2"}   # round 1 kept for ask
+    answered = s.reply(ask["id"], "reader", "Then cut it.", res.blocks, 1)
+    assert answered["round"] == 2                                   # new feedback: it joins the open round
 
 
 def test_word_diff_runs_carry_their_context():

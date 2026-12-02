@@ -6,6 +6,11 @@ state folder). Every item of the round carries its number. The page shows the
 round of the most recently resolved item: the current blocks diffed against its
 baseline, each changed block linked to the resolved items that explain it.
 
+Only the agent's resolves count: a thread the reader closed (resolution by
+"reader") changed nothing, so it neither picks the round shown nor explains a
+bar. An item waiting for the reader doesn't hold its round open (new comments
+start the next one), but its baseline is kept in case the agent edits after all.
+
 Blocks are compared by their own content (module + source, without nested
 blocks and without the heading path), so renaming a heading marks the heading,
 not its whole section, and editing a paragraph inside a callout marks the
@@ -83,9 +88,14 @@ def _round(item: dict) -> int | None:
     return r if isinstance(r, int) and not isinstance(r, bool) else None
 
 
+def _edited(item: dict) -> bool:
+    """Resolved by the agent, with a new version; not a thread the reader closed."""
+    return item.get("status") == "resolved" and (item.get("resolution") or {}).get("by") != "reader"
+
+
 def shown_round(items: list[dict]) -> int | None:
     """The round of the most recently resolved item: the one the page marks."""
-    done = [i for i in items if i.get("status") == "resolved" and _round(i) is not None]
+    done = [i for i in items if _edited(i) and _round(i) is not None]
     if not done:
         return None
     last = max(done, key=lambda i: (i.get("resolution") or {}).get("version") or 0)
@@ -104,7 +114,8 @@ def round_for(report_dir: Path, items: list[dict], blocks: dict, version) -> int
     else:
         n = 1 + max([r for i in items if (r := _round(i)) is not None] + [int(k) for k in rounds if k.isdigit()],
                     default=0)
-    keep = {str(r) for r in open_rounds} | {str(shown_round(items))}
+    waiting = {str(r) for i in items if i.get("status") == "waiting" and (r := _round(i)) is not None}
+    keep = {str(r) for r in open_rounds} | waiting | {str(shown_round(items))}
     rounds = {k: v for k, v in rounds.items() if k in keep}
     rounds[str(n)] = {"version": version, "blocks": outline(blocks)}
     atomic_write(_path(report_dir), json.dumps({"format": 1, "rounds": rounds}, ensure_ascii=False) + "\n")
@@ -253,7 +264,7 @@ def changes(report_dir: Path, blocks: dict, items: list[dict]) -> dict | None:
 
     general = []
     for it in items:
-        if it.get("status") != "resolved" or _round(it) != n:
+        if not _edited(it) or _round(it) != n:
             continue
         t = it.get("target") or {}
         if t.get("kind") == "report":

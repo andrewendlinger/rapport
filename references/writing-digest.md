@@ -17,7 +17,7 @@ The header gives counts by action, phrases the user took out again and again (wh
 |---|---|---|
 | `edited, probably by the reader` | the user rewrote a block themselves between rounds: *before* is what they didn't want, *after* is their own wording | strongest; but it may be a content fix, or rarely an agent's edit |
 | `REOPENED (fix rejected)` | the agent's fix (`rejected fix`) didn't satisfy them | the rejected fix is a negative example as clear as the original |
-| a resolved item (`AI slop`, `Too verbose`, `Delete`, `Unclear`, `Comment`…) | *before* was flagged; *after (agent)* is the fix they accepted by not reopening it | *before*: a sure negative. *after*: accepted, not necessarily loved |
+| a resolved item (`Delete`, `Discuss`, `Comment`, or a custom action such as `AI slop`) | *before* was flagged; *after (agent)* is the fix they accepted by not reopening it | *before*: a sure negative. *after*: accepted, not necessarily loved |
 | `comment:` | the user's reason in their own words | the most valuable line in an entry |
 | `(after: unchanged?/fuzzy/gone)` | rapport couldn't pin the fix down | weak; lean on the comment |
 

@@ -1,6 +1,6 @@
 name = "feedback"
 kind = "feature"
-summary = "Reader feedback on the served report: select text (or hover a block) to comment or flag it with a quick action. Everything autosaves; the agent picks it up with `rapport feedback`."
+summary = "Reader feedback on the served report: select text (or hover a block) to comment or flag it with a quick action, and answer the agent's replies in a thread. Everything autosaves; the agent picks it up with `rapport feedback`."
 when = "serve"
 
 [config.on_select]
@@ -40,7 +40,7 @@ doc = "Line shown at the bottom of the feedback panel."
 [config.actions]
 type = "tables"
 merge = "by-id"
-doc = "Quick actions offered on a selection. Fields: id, label, icon, key, tone, comment, learn, instruction, instruction_file, strike, enabled."
+doc = "Quick actions offered on a selection. Fields: id, label, icon, key, tone, comment, learn, reply, instruction, instruction_file, strike, enabled."
 
 [config.actions.fields.id]
 type = "string"
@@ -73,6 +73,10 @@ type = "enum"
 choices = ["none", "ask", "global", "project"]
 doc = "After resolving: none, or propose a writing rule and ask the user whether to save it: ask (they choose where), global (suggest all their reports) or project. Nothing is saved without their yes."
 
+[config.actions.fields.reply]
+type = "bool"
+doc = "The agent answers in the item's thread instead of editing the report (as Discuss does); the reader answers there or resolves it."
+
 [config.actions.fields.instruction]
 type = "string"
 doc = "What the agent should do with the passage."
@@ -102,31 +106,12 @@ strike = true
 instruction = "Remove this passage. Repair the surrounding text so it still reads naturally; if that leaves a section empty, remove the section."
 
 [[config.actions.default]]
-id = "slop"
-label = "AI slop"
-icon = "🤖"
-key = "s"
-tone = "warn"
-comment = "optional"
-learn = "ask"
-instruction = "Rewrite this in plain, concise, simply worded language that is easy to follow and understand. Not unnecessarily descriptive or verbose: to the point and human-friendly. Keep the facts."
-
-[[config.actions.default]]
-id = "verbose"
-label = "Too verbose"
-icon = "✂"
-key = "v"
-tone = "accent"
-comment = "optional"
-learn = "none"
-instruction = "Cut this to about half its length without losing information: drop restatement, filler, and throat-clearing."
-
-[[config.actions.default]]
-id = "unclear"
-label = "Unclear"
-icon = "?"
-key = "u"
+id = "discuss"
+label = "Discuss"
+icon = "⇄"
+key = "q"
 tone = "violet"
 comment = "optional"
 learn = "none"
-instruction = "Make this easier to understand: say it more simply, define terms on first use, and add a short concrete example if that helps."
+reply = true
+instruction = "Don't edit yet. Reply in the thread: answer, push back, or give options, in at most three short sentences. With no comment, explain briefly why the passage says what it says. Change the text only once the reader asks for it in the thread."

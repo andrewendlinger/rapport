@@ -31,7 +31,7 @@ def test_brief_lists_modules_and_rules(capsys, report):
     code, out = run(capsys, "brief", "-C", str(d))
     assert code == 0
     for needle in ("## Writing rules", "never use:", "### compare", "### collapse", "syntax: `::: callout <title> {params}`",
-                   "AI slop [slop]: Rewrite this in plain"):
+                   "Discuss [discuss]: Don't edit yet. Reply in the thread"):
         assert needle in out, needle
 
 

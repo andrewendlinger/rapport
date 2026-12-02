@@ -1,6 +1,7 @@
 import json
 import subprocess
 
+from conftest import old_actions
 from rapport_core import writinglog
 from rapport_core.cli import main
 
@@ -26,7 +27,7 @@ def entries(folder):
 
 def test_off_by_default(capsys, report, isolated_home):
     d = report(TEXT)
-    run(capsys, "feedback", "add", "plainer", "--quote", "worth noting", "--action", "slop", "-C", str(d))
+    run(capsys, "feedback", "add", "plainer", "--quote", "worth noting", "--action", "delete", "-C", str(d))
     (d / "report.md").write_text(TEXT.replace("It's worth noting that the cache", "The cache"))
     run(capsys, "feedback", "resolve", "FB-1", "--note", "plain", "-C", str(d))
     assert not (isolated_home / ".config/rapport/writing-log").exists()
@@ -44,7 +45,7 @@ def test_a_report_without_feedback_keeps_no_snapshot(capsys, report, isolated_ho
 
 
 def test_a_resolved_item_keeps_its_block_before_and_after(capsys, report, isolated_home):
-    folder = log_on(isolated_home)
+    folder = log_on(isolated_home, old_actions())          # AI slop, an action with learn = "ask"
     d = report(TEXT)
     code, out = run(capsys, "feedback", "add", "say it plainly", "--quote", "worth noting", "--action", "slop",
                     "-C", str(d))
@@ -91,7 +92,7 @@ def test_the_readers_edits_between_rounds_but_not_the_agents(capsys, report, iso
 
 
 def test_a_reopened_item_keeps_the_rejected_fix(capsys, report, isolated_home):
-    folder = log_on(isolated_home)
+    folder = log_on(isolated_home, old_actions())
     d = report(TEXT)
     run(capsys, "feedback", "add", "plainer", "--quote", "worth noting", "--action", "slop", "-C", str(d))
     (d / "report.md").write_text(TEXT.replace("It's worth noting that the cache", "Notably, the cache"))
@@ -99,6 +100,17 @@ def test_a_reopened_item_keeps_the_rejected_fix(capsys, report, isolated_home):
     run(capsys, "feedback", "reopen", "FB-1", "-C", str(d))
     e = [x for x in entries(folder) if x["event"] == "reopened"][0]
     assert e["item"]["note"] == "Shorter" and "Notably, the cache" in e["rejected"]
+
+
+def test_a_thread_the_reader_closes_is_not_logged(capsys, report, isolated_home):
+    from rapport_core.feedback import Store
+    folder = log_on(isolated_home)
+    d = report(TEXT)
+    run(capsys, "feedback", "add", "why?", "--quote", "worth noting", "--action", "discuss", "-C", str(d))
+    assert run(capsys, "feedback", "reply", "FB-1", "It hedges; I'd cut it.", "-C", str(d))[0] == 0
+    Store(d).close("FB-1")                                              # the reader, on the page
+    run(capsys, "feedback", "reopen", "FB-1", "-C", str(d))             # not a rejected fix either
+    assert not [e for e in entries(folder) if e["event"] in ("resolved", "reopened")]
 
 
 def test_names_emails_and_urls_are_blanked(capsys, report, isolated_home):
@@ -139,7 +151,7 @@ def test_no_user_config_no_log(capsys, report, isolated_home, monkeypatch):
 
 
 def test_status_digest_decisions_done_and_forget(capsys, report, isolated_home):
-    folder = log_on(isolated_home)
+    folder = log_on(isolated_home, old_actions())
     a, b = report(TEXT, name="a"), report(TEXT, name="b")
     for d in (a, b):
         run(capsys, "feedback", "add", "plainer", "--quote", "worth noting", "--action", "slop", "-C", str(d))

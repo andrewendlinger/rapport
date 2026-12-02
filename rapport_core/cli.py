@@ -30,7 +30,7 @@ VALUE_OPTIONS = {"-C", "--set", "--key", "--kind", "--scope", "--note", "--quote
 
 # commands whose first positional is an action: `rapport feedback <dir>` means `feedback list <dir>`
 DEFAULT_ACTIONS = {
-    "feedback": ("list", {"list", "resolve", "reopen", "add"}),
+    "feedback": ("list", {"list", "resolve", "reopen", "add", "reply"}),
     "config": ("show", {"show", "validate", "defaults", "paths"}),
     "modules": ("list", {"list", "info", "new", "check", "diff", "state"}),
 }
@@ -368,13 +368,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--force", action="store_true",
                    help="record: replace the base although the page has changes report.md lacks (or is another page)")
 
-    p = sub.add_parser("feedback", help="list open reader feedback (agent loop); subcommands: resolve, reopen, add",
-                       description="List open reader feedback, or resolve/reopen/add items.")
+    p = sub.add_parser("feedback", help="list open reader feedback (agent loop); subcommands: resolve, reply, reopen, add",
+                       description="List open reader feedback, or resolve/reply to/reopen/add items.")
     p.set_defaults(fn=cmd_feedback, fb_cmd="list")
     p.add_argument("-C", metavar="DIR", default=argparse.SUPPRESS, help="report folder")
     p.add_argument("--set", action="append", metavar="KEY=VALUE")
     p.add_argument("--json", action="store_true", help="machine-readable output")
-    p.add_argument("--all", action="store_true", help="include resolved items")
+    p.add_argument("--all", action="store_true", help="include resolved items and those waiting for the reader")
     fsub = p.add_subparsers(dest="fb_cmd", metavar="ACTION")
     fl = fsub.add_parser("list", help="list items (default)")
     fl.add_argument("dir", nargs="?")
@@ -384,6 +384,11 @@ def build_parser() -> argparse.ArgumentParser:
     fr = fsub.add_parser("resolve", help="mark items done: rapport feedback resolve FB-1 FB-2 --note '…' [dir]")
     fr.add_argument("ids", nargs="+", help="item ids; a trailing folder is the report folder")
     fr.add_argument("--note", default="", help="one line on what changed (shown to the reader)")
+    fp = fsub.add_parser("reply", help="answer an item in its thread instead of editing: "
+                                       "rapport feedback reply FB-1 '…' (three short sentences at most)")
+    fp.add_argument("id", help="item id")
+    fp.add_argument("text", help="the reply: direct, at most three short sentences")
+    fp.add_argument("dir", nargs="?")
     fo = fsub.add_parser("reopen", help="reopen resolved items")
     fo.add_argument("ids", nargs="+", help="item ids; a trailing folder is the report folder")
     fa = fsub.add_parser("add", help="record feedback given in chat")
@@ -392,7 +397,7 @@ def build_parser() -> argparse.ArgumentParser:
     fa.add_argument("--quote", help="passage the feedback is about (exact text)")
     fa.add_argument("--block", help="block id (from .rapport/blocks.json)")
     fa.add_argument("--action", action="append", default=[], help="action id (repeatable)")
-    for sp in (fl, fr, fo, fa):
+    for sp in (fl, fr, fp, fo, fa):
         sp.add_argument("-C", metavar="DIR", default=argparse.SUPPRESS, help="report folder")
 
     add("lint", cmd_lint, "check writing rules (avoid-list, paragraph length) and build problems")

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **The agent can answer instead of editing.** Mark a passage **Discuss** (with a question, or none for "why is this here?") and the agent replies in the item's thread with `rapport feedback reply`, in at most three short sentences (600 characters, enforced). The reply arrives live: a dot on the passage, a count in the panel, where replies come first. Answer it, which is the agent's turn again, or resolve it, which changes nothing in the report: no new version, no change bar. `rapport feedback` names the items waiting for you; `resolve` also takes them.
+- **Two quick actions by default: Delete and Discuss.** AI slop, Too verbose and Unclear are now recipes in `references/config.md`, to switch back on if you used them. Comments made with them still list and show. A custom action becomes a reply action with `reply = true`.
 - **Hub thumbnails without a browser:** a report without figures shows a miniature of its page, drawn from its title, subtitle and headings, instead of a headless Chrome screenshot. It is the same every time, follows the theme and dark mode, and needs no tool. The `[modules.reports] screenshots` and `browser` settings are gone.
 - **A lighter hub:** large figure thumbnails (photos, scans) are WebP when `cwebp` or an ImageMagick with WebP is installed; diagrams and other small ones stay PNG. The served page leaves out the pictures of This month and Older until you open them, and no longer rebuilds each time a listed report's page does. On one machine with 52 reports, the page went from 4.4 MB to 0.6 MB.
 - **A long status in the hub** is cut short with … (the whole text on hover) instead of running over the date.

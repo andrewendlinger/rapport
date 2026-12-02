@@ -1,10 +1,13 @@
+import json
 import threading
 
 import pytest
+from conftest import old_actions, write
 
 from rapport_core import config as config_mod
 from rapport_core.build import build
-from rapport_core.feedback import Store, blocks_with_quote, describe, format_items, locate, make_item, quote_in
+from rapport_core.feedback import (Store, blocks_with_quote, describe, format_items, locate, make_item, quote_in,
+                                   update_fields)
 from rapport_core.util import RapportError, read_state
 
 SRC = "## Summary\n\nThe cache key changed, so every request missed once.\n\nSecond paragraph here.\n"
@@ -20,9 +23,9 @@ def setup(report):
 def test_make_item_validation(report):
     d, cfg, blocks, para = setup(report)
     t = {"kind": "text", "blocks": [para], "quote": "every request missed once"}
-    item = make_item({"target": t, "actions": ["verbose"]}, cfg, blocks, 1)
+    item = make_item({"target": t, "actions": ["discuss"]}, cfg, blocks, 1)
     assert item["target"]["lines"] == [3, 3] and item["target"]["heading_path"] == ["Summary"]
-    assert item["action_labels"]["verbose"]["label"] == "Too verbose"
+    assert item["action_labels"]["discuss"]["label"] == "Discuss"
     with pytest.raises(RapportError, match="unknown action"):
         make_item({"target": t, "actions": ["nope"]}, cfg, blocks, 1)
     with pytest.raises(RapportError, match="pick an action or write a comment"):
@@ -33,7 +36,7 @@ def test_make_item_validation(report):
     with pytest.raises(RapportError, match="target must be a dict"):
         make_item({"target": "x", "comment": "c"}, cfg, blocks, 1)
     with pytest.raises(RapportError, match="actions must be a list"):
-        make_item({"target": t, "actions": "verbose"}, cfg, blocks, 1)
+        make_item({"target": t, "actions": "discuss"}, cfg, blocks, 1)
 
 
 def test_required_comment(report, isolated_home):
@@ -114,7 +117,8 @@ def test_locate_statuses():
     assert locate(t, "something else entirely\n")[1] == "stale"
 
 
-def test_cli_output_for_agents(report):
+def test_cli_output_for_agents(report, isolated_home):
+    write(isolated_home / "proj/rapport.toml", old_actions())       # AI slop, which asks for a rule
     d, cfg, blocks, para = setup(report)
     s = Store(d)
     s.add(make_item({"target": {"kind": "text", "blocks": [para], "quote": "every request missed once"},
@@ -139,7 +143,7 @@ def test_multi_block_selection_is_located_per_block(report):
     para = next(k for k, v in res.blocks.items() if v["module"] == "paragraph")
     lst = next(k for k, v in res.blocks.items() if v["module"] == "list")
     item = make_item({"target": {"kind": "text", "blocks": [para, lst], "quote": "ends here. Steps first second"},
-                      "actions": ["verbose"]}, res.config, res.blocks, 1)
+                      "actions": ["discuss"]}, res.config, res.blocks, 1)
     src = (d / "report.md").read_text()
     assert locate(item["target"], src) == ([1, 5], "exact")
     (d / "report.md").write_text("New first line.\n\n" + src, encoding="utf-8")
@@ -184,7 +188,7 @@ def test_titles_in_params_count_as_quoted_text(report):
     callout = next(k for k, v in res.blocks.items() if v["module"] == "callout")
     para = next(k for k, v in res.blocks.items() if v["module"] == "paragraph")
     item = make_item({"target": {"kind": "text", "blocks": [callout, para], "quote": "Breaking change The key"},
-                      "actions": ["unclear"]}, res.config, res.blocks, 1)
+                      "actions": ["discuss"]}, res.config, res.blocks, 1)
     out = describe([{**item, "id": "FB-1", "status": "open"}], res.config, (d / "report.md").read_text())
     assert out[0]["located"]["quote_found"] is True
 
@@ -198,3 +202,90 @@ def test_patch_cannot_empty_an_item(report):
         s.update(a["id"], {"comment": "", "actions": []},
                  validate=lambda it: check_content(it["actions"], it["comment"], cfg))
     assert s.items()[0]["comment"] == "c"
+
+
+# ── threads: the agent replies instead of editing ──────────────────────────────── #
+def test_a_thread_passes_the_turn(report):
+    d, cfg, blocks, para = setup(report)
+    s = Store(d)
+    a = s.add(make_item({"target": {"kind": "text", "blocks": [para], "quote": "missed once"},
+                         "actions": ["discuss"], "comment": "Why once?"}, cfg, blocks, 1), blocks)
+    it = s.reply(a["id"], "agent", "Old keys miss once; then they're cached.")
+    assert it["status"] == "waiting" and [m["by"] for m in it["thread"]] == ["agent"] and it["thread"][0]["at"]
+    it = s.reply(a["id"], "reader", "Say that in the text.", blocks, 1)
+    assert it["status"] == "open" and [m["by"] for m in it["thread"]] == ["agent", "reader"]
+    assert it["comment"] == "Why once?"                 # the comment opens the thread; it isn't repeated in it
+    assert s.resolve([a["id"]], "Said why")[1] == 2
+    with pytest.raises(RapportError, match="FB-1 is resolved: nothing to reply to"):
+        s.reply(a["id"], "agent", "more")
+
+    b = s.add(make_item({"target": {"kind": "report"}, "comment": "Two reports?"}, cfg, blocks, 1))
+    s.reply(b["id"], "agent", "No: one cause, one fix.")
+    closed = s.close(b["id"], "Fair.")
+    assert closed["status"] == "resolved" and closed["resolution"] == {"by": "reader", "at": closed["resolution"]["at"]}
+    assert closed["thread"][-1]["by"] == "reader" and closed["thread"][-1]["text"] == "Fair."
+    assert read_state(d)["version"] == 2                # the reader closing a thread is no new version
+    with pytest.raises(RapportError, match="already resolved"):
+        s.close(b["id"])
+
+    c = s.add(make_item({"target": {"kind": "report"}, "comment": "And the title?"}, cfg, blocks, 1))
+    s.reply(c["id"], "agent", "Too long; I'd cut it to four words.")
+    assert s.resolve([c["id"]], "Cut the title")[1] == 3        # the agent may edit a waiting item after all
+
+
+def test_cli_reply_is_short_and_waits_for_the_reader(report, capsys):
+    from rapport_core.cli import main
+    d, cfg, blocks, para = setup(report)
+    s = Store(d)
+    s.add(make_item({"target": {"kind": "text", "blocks": [para], "quote": "missed once"},
+                     "actions": ["discuss"], "comment": "Why once?"}, cfg, blocks, 1), blocks)
+    s.add(make_item({"target": {"kind": "report"}, "comment": "add a timeline"}, cfg, blocks, 1))
+
+    def run(*argv):
+        code = main([*argv, "-C", str(d)])
+        out = capsys.readouterr()
+        return code, out.out + out.err
+    out = run("feedback")[1]
+    assert "FB-1 · Discuss · REPLY · Summary · report.md:3" in out and "rapport feedback reply <id>" in out
+    code, out = run("feedback", "reply", "FB-1", "x" * 601)
+    assert code == 2 and "reply too long: 601 characters, at most 600. Cut it to the point" in out
+    assert run("feedback", "reply", "FB-1", "  ")[0] == 2
+    assert run("feedback", "reply", "FB-1", "Old keys miss once; then they're cached.") == \
+        (0, "replied to FB-1: it waits for the reader now\n")
+    out = run("feedback")[1]
+    assert "\nFB-1" not in out and out.rstrip().endswith("\n\nwaiting for the reader: FB-1")
+    assert "1 waiting for the reader" in run("modules", "state", "feedback")[1]
+    data = json.loads(run("feedback", "--json")[1])
+    assert [i["id"] for i in data["items"]] == ["FB-2"] and data["waiting"] == ["FB-1"]
+    one = json.loads(run("feedback", "--all", "--json")[1])["items"][0]
+    assert one["status"] == "waiting" and one["reply"] is True and one["thread"][0]["by"] == "agent"
+    assert "FB-1 · Discuss · REPLY · Summary · report.md:3 · WAITING for the reader" in run("feedback", "--all")[1]
+
+    s.reply("FB-1", "reader", "Put that in the text.")              # the agent's turn again
+    out = run("feedback")[1]
+    assert ("  comment: Why once?\n  agent: Old keys miss once; then they're cached.\n"
+            "  reader: Put that in the text.\n") in out and "waiting for the reader" not in out
+    assert run("feedback", "reply", "FB-2", "Which events?")[0] == 0
+    assert run("feedback", "resolve", "FB-2", "--note", "Added a timeline")[0] == 0      # waiting → resolved
+    code, out = run("feedback", "reply", "FB-2", "more")
+    assert code == 2 and "FB-2 is resolved" in out
+    s.close("FB-1")
+    assert "FB-1 · Discuss · REPLY · Summary · report.md:3 · RESOLVED by the reader" in run("feedback", "--all")[1]
+
+
+def test_an_action_no_longer_configured_still_lists(report):
+    """A feedback.json from before AI slop left the defaults."""
+    d, cfg, blocks, para = setup(report)
+    s = Store(d)
+    item = make_item({"target": {"kind": "text", "blocks": [para], "quote": "missed once"},
+                      "actions": ["delete"], "comment": "too generic"}, cfg, blocks, 1)
+    s.add({**item, "actions": ["slop"], "action_labels": {"slop": {"label": "AI slop"}}})
+    src = (d / "report.md").read_text()
+    described = describe(s.items(), cfg, src)
+    out = format_items(described, "report.md", src, 1)
+    assert "FB-1 · AI slop (slop: no longer configured) · Summary · report.md:3" in out
+    assert "comment: too generic" in out and "do:" not in out and described[0]["unconfigured"] == ["slop"]
+    # the reader can still edit it; a new unknown action is still refused
+    assert update_fields({"actions": ["slop"], "comment": "plainer"}, cfg, keep=["slop"])["actions"] == ["slop"]
+    with pytest.raises(RapportError, match="unknown action 'slop'"):
+        update_fields({"actions": ["slop"]}, cfg)

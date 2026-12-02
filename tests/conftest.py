@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -46,6 +47,15 @@ def report(isolated_home):
                 p.write_text(content, encoding="utf-8")
         return d
     return make
+
+
+def old_actions() -> str:
+    """The quick actions rapport had before Discuss (slop, verbose, unclear), as TOML: their
+    recipe in references/config.md, so the tests also prove it works as printed."""
+    text = (ROOT / "references" / "config.md").read_text(encoding="utf-8")
+    m = re.search(r"AI slop, Too verbose and Unclear.*?```toml\n(.*?)```", text, re.S)
+    assert m, "references/config.md lost the recipe for the old quick actions"
+    return m.group(1)
 
 
 def write(path: Path, text: str) -> Path:

@@ -46,23 +46,24 @@ In your agent: *"Write up the cache regression as a rapport report."* It creates
 
 ### 3 · Review it
 
-- **Select text.** A comment window opens. Type and press Enter, or click an action: **Delete**, **AI slop**, **Too verbose** or **Unclear**.
+- **Select text.** A comment window opens. Type and press Enter, or click an action: **Delete**, or **Discuss** when you want the agent's answer before any edit.
 - **Hover a block.** A **+** in the margin comments on a whole image, table or code block.
 - **Open the panel** (bottom right) to see everything you've left, or to comment on the report as a whole.
+- **Read the replies.** A dot on a passage means the agent answered. Click it to reply, or **Resolve** to close the thread.
 
 Everything saves as you go. The page reloads when the report changes, but never while you're typing.
 
 ### 4 · Apply the feedback
 
-Tell the agent: *"Apply the rapport feedback."* It reads your comments with `rapport feedback`, makes one edit per comment, and marks each one done with a note. The page reloads, and the panel lists the agent's notes under **Resolved**.
+Tell the agent: *"Apply the rapport feedback."* It reads your comments with `rapport feedback`, makes one edit per comment, and marks each one done with a note. A Discuss item gets a short answer instead, until you ask for a change. The page reloads, and the panel lists the agent's notes under **Resolved**.
 
 ::: collapse What the agent sees
-```text {wrap = true, hl = [5, 15, 18]}
+```text {wrap = true, hl = [6, 14, 15]}
 rapport feedback — 2 open · report.md · v1
 Apply each item to report.md, then: rapport feedback resolve <ids> --note "<what changed>"
+REPLY items: don't edit; answer in the thread: rapport feedback reply <id> "<at most three short sentences>". Edit only once the reader asks for it there.
 
-FB-1 · Unclear · report.md:20-24
-  do: Make this easier to understand: say it more simply, define terms on first use, and add a short concrete example if that helps.
+FB-1 · Comment · report.md:20-24
   comment: Say what a module is before using the word.
   quote: "Everything is a module."
   │   20  - **Everything is a module.**\
@@ -71,14 +72,14 @@ FB-1 · Unclear · report.md:20-24
   │   23    Theme, layout, writing rules and feedback actions live in config files that stack: your user config, your project, one report.
   │   24  
 
-FB-2 · AI slop · report.md:18
-  do: Rewrite this in plain, concise, simply worded language that is easy to follow and understand. Not unnecessarily descriptive or verbose: to the point and human-friendly. Keep the facts.
+FB-2 · Discuss · REPLY · report.md:18
+  do: Don't edit yet. Reply in the thread: answer, push back, or give options, in at most three short sentences. With no comment, explain briefly why the passage says what it says. Change the text only once the reader asks for it in the thread.
+  comment: Only two? Config files feel like a third.
   quote: "Two ideas run through it:"
   │   18  Two ideas run through it:
-  learn: after fixing: distil the pattern into one short, general writing rule and ask the user whether to save it, and for all their reports or this project. Only on a yes: rapport writing add "<rule>" --scope user|project --approved
 ```
 
-Each `do:` line is the action's instruction from config: change it and you change what the agent does. `learn` asks the agent to turn a fix into a writing rule, so the same complaint doesn't come back.
+A comment is the request itself. An action adds its instruction from config, the `do:` line: change it and you change what the agent does. Discuss is marked `REPLY`: the agent answers in the item's thread instead of editing, and you reply or resolve it on the page.
 :::
 
 ## Writing a report
@@ -203,7 +204,7 @@ A module is a folder: `module.toml` for its options, `template.html` for its mar
 | `rapport brief` | writing rules and modules, for the agent |
 | `rapport lint` | build, and check errors and writing rules |
 | `rapport serve` | serve with feedback and live reload; `--detach`, `--stop` |
-| `rapport feedback` | open feedback; `resolve`, `add`, `reopen` |
+| `rapport feedback` | open feedback; `resolve`, `reply`, `add`, `reopen` |
 | `rapport config show --origin` | every setting and where it came from |
 | `rapport modules new <name>` | start your own module; `check`, `list`, `info` |
 | `rapport gallery` | every module, rendered |

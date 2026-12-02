@@ -5,7 +5,8 @@
    highlights (CSS Custom Highlight API, no DOM changes) plus margin counts;
    the panel lists everything. After a round, thin bars in the right margin mark
    what changed; hovering one says what was asked and how it was addressed. Actions, their labels, keys, colours and
-   instructions all come from [modules.feedback] config. */
+   instructions all come from [modules.feedback] config. An item the agent replied to instead of editing
+   (status "waiting") shows its thread; the reader answers there (the agent's turn again) or resolves it. */
 Rapport.module("feedback", {
   init: function (ctx) {
     "use strict";
@@ -25,7 +26,7 @@ Rapport.module("feedback", {
     var DRAFT_KEY = "rp-fb-draft:" + (SERVE.dir || location.pathname);
     var items = [];
     var changes = null;           // since the last feedback round: {since, changed, removed, general}
-    var st = { mode: null, target: null, item: null, selected: [], barTarget: null };
+    var st = { mode: null, target: null, item: null, selected: [], barTarget: null, reply: false };
 
     /* ── tiny DOM helpers ─────────────────────────────── */
     function h(tag, cls, text) {
@@ -37,6 +38,15 @@ Rapport.module("feedback", {
     function ui(e) { e.setAttribute("data-rp-ui", ""); e.classList.add("rp-fb"); return e; }
     function strikes(a) { return a && (a.strike === true || (a.strike === undefined && a.id === "delete")); }
     function label(id) { return (BY_ID[id] && BY_ID[id].label) || id; }
+    function itemLabel(it, id) {      // an action no longer configured keeps the label it was saved with
+      return (BY_ID[id] && BY_ID[id].label) || ((it.action_labels || {})[id] || {}).label || id;
+    }
+    /* whose turn: open (the agent's), waiting (the agent replied: the reader's), resolved */
+    function live(it) { return it.status !== "resolved"; }
+    function waiting(it) { return it.status === "waiting"; }
+    function threaded(it) { return !!(it.thread && it.thread.length); }
+    function byReader(it) { return (it.resolution || {}).by === "reader"; }
+    function replies(n) { return n + (n === 1 ? " reply" : " replies"); }
     function keyHint(a) {
       if (!a.key) return "";
       return MODE === "bar" ? a.key.toUpperCase() : (IS_MAC ? "⌥" : "Alt+") + a.key.toUpperCase();
@@ -203,7 +213,18 @@ Rapport.module("feedback", {
         changes = d.changes || null;
         items.forEach(anchor);
         paint();
+        refreshOpen();
       }).catch(function (e) { if (e.status && e.status !== 403) toast(e.message); });   // api() shows the offline banner
+    }
+    /* the item in the open window changed (a reply arrived): show its thread as it is now,
+       keeping what the reader is typing */
+    function refreshOpen() {
+      if (!winOpen() || st.mode !== "edit" || !st.item) return;
+      var was = st.item, fresh = itemById(was.id);
+      if (!fresh) return;
+      st.item = fresh;
+      if (st.reply) { renderThread(thread, fresh, true); thread.scrollTop = thread.scrollHeight; }
+      else if (threaded(fresh) && !threaded(was) && !dirty()) openItem(fresh);
     }
 
     /* ── anchoring items to the current page ─────────────── */
@@ -261,7 +282,7 @@ Rapport.module("feedback", {
       if (!HL) return;
       var groups = {};
       items.forEach(function (it) {
-        if (it.status !== "open" || !it._range) return;
+        if (!live(it) || !it._range) return;
         var s = styleOf(it);
         (groups[s] = groups[s] || []).push(it._range);
       });
@@ -274,10 +295,10 @@ Rapport.module("feedback", {
     var layer = ui(h("div", "rp-fb-layer"));
     document.body.appendChild(layer);
     function placeMarkers() {
-      [].slice.call(layer.querySelectorAll(".rp-fb-marker")).forEach(function (m) { m.remove(); });
+      [].slice.call(layer.querySelectorAll(".rp-fb-marker,.rp-fb-replydot")).forEach(function (m) { m.remove(); });
       var groups = new Map();
       items.forEach(function (it) {
-        if (it.status !== "open" || !it._block) return;
+        if (!live(it) || !it._block) return;
         if (!groups.has(it._block)) groups.set(it._block, []);
         groups.get(it._block).push(it);
       });
@@ -296,10 +317,13 @@ Rapport.module("feedback", {
       shown.forEach(function (g, at) {
         var list = g.list, r = at.getBoundingClientRect();
         if (!r.width && !r.height) return;
-        var m = ui(h("button", "rp-fb-marker", String(list.length)));
+        var answered = list.filter(waiting).length, one = list[0];
+        var m = ui(h("button", "rp-fb-marker" + (answered ? " rp-reply" : ""), String(list.length)));
         m.type = "button";
         m.title = (g.hidden ? hiddenWhere(g.hidden).replace(/^i/, "I") + " · " : "") + (list.length === 1 ?
-          (list[0].id + ": " + (list[0].comment || list[0].actions.map(label).join(", "))) : list.length + " items");
+          (one.id + ": " + (waiting(one) ? "the agent replied" :
+            one.comment || one.actions.map(function (id) { return itemLabel(one, id); }).join(", "))) :
+          list.length + " items" + (answered ? ", " + replies(answered) : ""));
         var x = Math.max(mainR.right, r.right) + 12;
         if (x + 30 > vw) x = r.right - 28;
         m.style.left = (x + window.scrollX) + "px";
@@ -310,6 +334,21 @@ Rapport.module("feedback", {
           else openPanel(g.block && g.block.getAttribute("data-rp-id"));
         });
         layer.appendChild(m);
+      });
+      // a reply waiting for the reader: a quiet dot where its passage ends (a block's: its margin marker)
+      items.forEach(function (it) {
+        if (!waiting(it) || !it._range || hiddenBy(it._range.startContainer)) return;
+        var rects = it._range.getClientRects();
+        if (!rects.length) return;
+        var r = rects[rects.length - 1];
+        var dot = ui(h("button", "rp-fb-replydot"));
+        dot.type = "button";
+        dot.title = it.id + ": the agent replied";
+        dot.setAttribute("aria-label", dot.title);
+        dot.style.left = (r.right + window.scrollX) + "px";
+        dot.style.top = (r.top + window.scrollY) + "px";
+        dot.addEventListener("click", function () { openItem(it); });
+        layer.appendChild(dot);
       });
       placeChanges();
     }
@@ -498,9 +537,12 @@ Rapport.module("feedback", {
       paintHighlights();
       placeMarkers();
       renderPanel();
-      var n = items.filter(function (i) { return i.status === "open"; }).length;
+      var n = items.filter(live).length, answered = items.filter(waiting).length;
       chipN.textContent = n;
       chip.classList.toggle("rp-hot", n > 0);
+      chip.classList.toggle("rp-reply", answered > 0);
+      chip.title = answered ? replies(answered) + " from the agent" : "";
+      phReplies.textContent = answered ? replies(answered) : "";
       paintChangesToggle();
     }
 
@@ -511,6 +553,8 @@ Rapport.module("feedback", {
     win.setAttribute("aria-label", "Feedback");
     var head = h("div", "rp-fb-head"), what = h("span", "rp-fb-what"), wid = h("span", "rp-fb-id");
     head.appendChild(what); head.appendChild(wid);
+    var thread = h("div", "rp-fb-thread");
+    thread.hidden = true;
     var ta = h("textarea");
     ta.rows = 3;
     ta.placeholder = "Type a comment…";
@@ -534,16 +578,21 @@ Rapport.module("feedback", {
     var foot = h("div", "rp-fb-foot"), tip = h("span", "rp-fb-tip");
     var delBtn = h("button", "rp-fb-btn rp-danger", "Delete");
     var cancelBtn = h("button", "rp-fb-btn", "Cancel");
+    var resolveBtn = h("button", "rp-fb-btn rp-ok", "Resolve");
     var saveBtn = h("button", "rp-fb-btn rp-primary", "Save");
-    [delBtn, cancelBtn, saveBtn].forEach(function (b) { b.type = "button"; });
-    foot.appendChild(tip); foot.appendChild(delBtn); foot.appendChild(cancelBtn); foot.appendChild(saveBtn);
-    win.appendChild(head); win.appendChild(ta); win.appendChild(chips); win.appendChild(resolvedNote);
+    [delBtn, cancelBtn, resolveBtn, saveBtn].forEach(function (b) { b.type = "button"; });
+    resolveBtn.title = "Close this thread; the report stays as it is";
+    resolveBtn.hidden = true;
+    foot.appendChild(tip); foot.appendChild(delBtn); foot.appendChild(cancelBtn); foot.appendChild(resolveBtn);
+    foot.appendChild(saveBtn);
+    win.appendChild(head); win.appendChild(thread); win.appendChild(ta); win.appendChild(chips); win.appendChild(resolvedNote);
     win.appendChild(err); win.appendChild(foot);
     document.body.appendChild(win);
 
     function winOpen() { return !win.hidden; }
     function dirty() {
       if (!winOpen()) return false;
+      if (st.reply) return !!ta.value.trim();
       if (st.mode === "edit") {
         return ta.value.trim() !== (st.item.comment || "") || st.selected.join() !== (st.item.actions || []).join();
       }
@@ -554,7 +603,8 @@ Rapport.module("feedback", {
         b.setAttribute("aria-pressed", st.selected.indexOf(b.getAttribute("data-a")) >= 0 ? "true" : "false");
       });
       var empty = !ta.value.trim() && !st.selected.length;
-      var keys = ENTER_SAVES ? "↵ to save · ⇧↵ new line" : (IS_MAC ? "⌘↵" : "Ctrl+↵") + " to save";
+      var verb = st.reply ? " to send" : " to save";
+      var keys = ENTER_SAVES ? "↵" + verb + " · ⇧↵ new line" : (IS_MAC ? "⌘↵" : "Ctrl+↵") + verb;
       tip.textContent = st.mode === "edit" ? keys :
         (empty ? "Type a comment, or pick an action." : keys + " · Esc to discard");
       saveBtn.disabled = st.mode === "edit" ? !dirty() : empty;
@@ -585,16 +635,42 @@ Rapport.module("feedback", {
       if (range) CSS.highlights.set("rp-fb-pending", new Highlight(range));
       else CSS.highlights.delete("rp-fb-pending");
     }
+    /* the conversation after the reader's comment: the agent's replies, quieter, and the reader's answers.
+       The window starts it with the comment; the panel shows the comment already */
+    function renderThread(box, it, withComment) {
+      box.textContent = "";
+      var msgs = (withComment && it.comment ? [{ by: "reader", text: it.comment, at: it.created }] : [])
+        .concat(it.thread || []);
+      msgs.forEach(function (m) {
+        var row = h("div", "rp-fb-msg " + (m.by === "agent" ? "rp-agent" : "rp-reader"));
+        row.appendChild(h("span", "rp-fb-by", m.by === "agent" ? "Agent" : "You"));
+        row.appendChild(h("span", "rp-fb-text", m.text || ""));
+        if (m.at) row.title = new Date(m.at).toLocaleString();
+        box.appendChild(row);
+      });
+      box.hidden = !msgs.length;
+    }
+    /* the window's parts for one kind of use: a new comment, an item's comment, or a conversation */
+    function setMode(reply, resolved, threadOf) {
+      st.reply = reply;
+      if (threadOf) renderThread(thread, threadOf, true); else thread.hidden = true;
+      ta.placeholder = reply ? "Reply…" : "Type a comment…";
+      ta.hidden = resolved && !!threadOf;     // the thread holds the comment already
+      ta.disabled = resolved;
+      chips.hidden = resolved || reply;
+      resolveBtn.hidden = !reply;
+      cancelBtn.hidden = reply;               // room for Resolve; Esc still dismisses
+      saveBtn.textContent = reply ? "Reply" : "Save";
+      saveBtn.hidden = resolved;
+    }
     function openNew(t, focus) {
       hideBar();
       st.mode = "new"; st.target = t; st.item = null; st.selected = [];
       what.textContent = t.kind === "text" ? "“" + t.quote + "”" : (t.kind === "report" ? "Whole report" : t.label || "Whole block");
       wid.textContent = "";
-      ta.disabled = false;
-      chips.hidden = false;
+      setMode(false, false, null);
       resolvedNote.hidden = true;
       delBtn.hidden = true;
-      saveBtn.textContent = "Save";
       var d = readDraft();
       ta.value = d && d.sig === sig(t) ? d.comment : "";
       if (d && d.sig === sig(t)) st.selected = (d.selected || []).filter(function (id) { return BY_ID[id]; });
@@ -614,20 +690,18 @@ Rapport.module("feedback", {
       what.textContent = t.kind === "text" ? "“" + norm(t.quote) + "”" : (t.kind === "report" ? "Whole report" :
         (it._block ? blockLabel(it._block) : "Whole block"));
       wid.textContent = it.id;
-      ta.value = it.comment || "";
-      var resolved = it.status !== "open";
-      ta.disabled = resolved;
-      chips.hidden = resolved;
+      var resolved = !live(it), talk = threaded(it);
+      setMode(talk && !resolved, resolved, talk ? it : null);    // in a conversation the box answers it
+      ta.value = talk ? "" : it.comment || "";
       resolvedNote.hidden = !resolved;
-      resolvedNote.textContent = resolved ? "Resolved in v" + ((it.resolution || {}).version || "?") +
-        ((it.resolution || {}).note ? ": " + it.resolution.note : "") : "";
+      resolvedNote.textContent = !resolved ? "" : byReader(it) ? "Resolved by you" : "Resolved in v" +
+        ((it.resolution || {}).version || "?") + ((it.resolution || {}).note ? ": " + it.resolution.note : "");
       delBtn.hidden = false;
-      saveBtn.textContent = "Save";
-      saveBtn.hidden = resolved;
       showErr("");
       refreshWin();
       var rect = it._range ? anchorRect({ range: it._range }) : (it._block ? it._block.getBoundingClientRect() : chip.getBoundingClientRect());
       place(win, rect, false);
+      thread.scrollTop = thread.scrollHeight;
       setPending(it._range || null);
       if (AUTOFOCUS && !resolved) {
         ta.focus({ preventScroll: true });
@@ -637,13 +711,13 @@ Rapport.module("feedback", {
     function closeWin(discard) {
       if (discard) clearDraft(); else saveDraft();
       win.hidden = true;
-      saveBtn.hidden = false;
+      setMode(false, false, null);
       setPending(null);
       st.mode = null; st.target = null; st.item = null; st.selected = [];
     }
     function onAction(id) {
       var a = BY_ID[id];
-      if (!a || st.mode === null) return;
+      if (!a || st.mode === null || st.reply) return;
       if (st.mode === "new" && !ta.value.trim() && !st.selected.length && a.comment !== "required") {
         return saveNew(st.target, [id], "");
       }
@@ -676,6 +750,7 @@ Rapport.module("feedback", {
       }).catch(function (e) { showErr(e.message); saveDraft(); refreshWin(); });
     }
     function saveEdit() {
+      if (st.reply) { sendReply(); return; }
       var comment = ta.value.trim();
       if (!validate(st.selected, comment)) return;
       var it = st.item;
@@ -685,6 +760,27 @@ Rapport.module("feedback", {
         load();
       }).catch(function (e) { showErr(e.message); });
     }
+    /* the reader answers the agent: the agent's turn again */
+    function sendReply() {
+      var it = st.item, text = ta.value.trim();
+      if (!text) { shake(); return; }
+      saveBtn.disabled = true;
+      api("POST", "/" + it.id + "/reply", { text: text }).then(function () {
+        closeWin(true);
+        toast("Reply sent · " + it.id);
+        load();
+      }).catch(function (e) { showErr(e.message); refreshWin(); });
+    }
+    /* the reader closes the thread, with what they typed as a last word: nothing to edit, no new version */
+    resolveBtn.addEventListener("click", function () {
+      var it = st.item;
+      if (!it) return;
+      api("POST", "/" + it.id + "/resolve", { text: ta.value.trim() }).then(function () {
+        closeWin(true);
+        toast(it.id + " resolved");
+        load();
+      }).catch(function (e) { showErr(e.message); });
+    });
     saveBtn.addEventListener("click", function () {
       if (st.mode === "edit") saveEdit(); else saveNew(st.target, st.selected.slice(), ta.value.trim());
     });
@@ -923,7 +1019,7 @@ Rapport.module("feedback", {
           return x >= r.left - 1 && x <= r.right + 1 && y >= r.top - 1 && y <= r.bottom + 1;
         });
       });
-      hits.sort(function (a, b) { return (a.status === "open" ? 0 : 1) - (b.status === "open" ? 0 : 1); });
+      hits.sort(function (a, b) { return (live(a) ? 0 : 1) - (live(b) ? 0 : 1); });
       return hits[0] || null;
     }
     document.addEventListener("click", function (e) {
@@ -932,7 +1028,7 @@ Rapport.module("feedback", {
       if (sel && !sel.isCollapsed) return;
       if (winOpen() && dirty()) return;
       var it = itemAt(e.clientX, e.clientY);
-      if (it && it.status === "open") openItem(it);
+      if (it && live(it)) openItem(it);
     });
 
     /* ── panel ──────────────────────────────────────────── */
@@ -960,6 +1056,8 @@ Rapport.module("feedback", {
     panel.hidden = true;
     panel.setAttribute("aria-label", "Feedback");
     var ph = h("div", "rp-fb-ph", "Feedback");
+    var phReplies = h("span", "rp-fb-replies");       // "2 replies": the agent answered, the reader's turn
+    ph.appendChild(phReplies);
     var px = h("button", "rp-x", "✕");
     px.type = "button";
     px.setAttribute("aria-label", "Close");
@@ -999,13 +1097,14 @@ Rapport.module("feedback", {
       if (view.block) filters.appendChild(filterChip("This block ✕", true, function () { view.block = null; renderPanel(); }));
       if (view.ids) filters.appendChild(filterChip("These changes ✕", true, function () { view.ids = null; renderPanel(); }));
       var shown = items.filter(function (it) {
-        if (view.status !== "all" && (it.status === "open") !== (view.status === "open")) return false;
+        if (view.status !== "all" && live(it) !== (view.status === "open")) return false;
         if (view.action && (it.actions || []).indexOf(view.action) < 0) return false;
         if (view.block && (it.target.blocks || []).indexOf(view.block) < 0) return false;
         if (view.ids && view.ids.indexOf(it.id) < 0) return false;
         return true;
       });
       shown.sort(function (a, b) {
+        if (waiting(a) !== waiting(b)) return waiting(a) ? -1 : 1;     // the agent's replies first
         var la = a.target.kind === "report" ? 1e9 : ((a.target.lines || [0])[0] || 0);
         var lb = b.target.kind === "report" ? 1e9 : ((b.target.lines || [0])[0] || 0);
         return la - lb;
@@ -1018,15 +1117,25 @@ Rapport.module("feedback", {
       var lastGroup = null;
       shown.forEach(function (it) {
         var t = it.target || {};
-        var group = t.kind === "report" ? "Whole report" : (t.heading_path && t.heading_path[0]) || (t.module === "header" ? "Title" : "Top");
-        if (group !== lastGroup) { list.appendChild(h("div", "rp-fb-group", group)); lastGroup = group; }
-        var row = h("div", "rp-fb-item" + (it.status === "open" ? "" : " rp-res"));
+        var group = waiting(it) ? "Replies" : t.kind === "report" ? "Whole report" :
+          (t.heading_path && t.heading_path[0]) || (t.module === "header" ? "Title" : "Top");
+        if (group !== lastGroup) {
+          list.appendChild(h("div", "rp-fb-group" + (waiting(it) ? " rp-reply" : ""), group));
+          lastGroup = group;
+        }
+        var row = h("div", "rp-fb-item" + (live(it) ? "" : " rp-res"));
         row.appendChild(tagRow(it));
         if (t.quote) row.appendChild(h("div", "rp-fb-q", "“" + norm(t.quote) + "”"));
         else if (t.kind === "block") row.appendChild(h("div", "rp-fb-q", it._block ? blockLabel(it._block) : "Whole block"));
         if (it.comment) row.appendChild(h("div", "rp-fb-c", it.comment));
-        if (it.status !== "open" && it.resolution) {
-          row.appendChild(h("div", "rp-fb-r", "✓ v" + it.resolution.version + (it.resolution.note ? " — " + it.resolution.note : "")));
+        if (threaded(it)) {
+          var th = h("div", "rp-fb-thread");
+          renderThread(th, it, false);
+          row.appendChild(th);
+        }
+        if (!live(it) && it.resolution) {
+          row.appendChild(h("div", "rp-fb-r", byReader(it) ? "✓ Resolved by you" :
+            "✓ v" + it.resolution.version + (it.resolution.note ? " — " + it.resolution.note : "")));
         } else if (it._detached || (t.kind === "text" && !it._range)) {
           row.appendChild(h("div", "rp-fb-detached", "Passage changed since — can't point at it any more."));
         }
@@ -1038,7 +1147,7 @@ Rapport.module("feedback", {
       var top = h("div", "rp-fb-row");
       (it.actions && it.actions.length ? it.actions : [null]).forEach(function (id) {
         var a = id && BY_ID[id];
-        top.appendChild(h("span", "rp-fb-tag" + (a ? " rp-tone-" + (a.tone || "neutral") : ""), id ? label(id) : "Comment"));
+        top.appendChild(h("span", "rp-fb-tag" + (a ? " rp-tone-" + (a.tone || "neutral") : ""), id ? itemLabel(it, id) : "Comment"));
       });
       top.appendChild(h("span", "rp-fb-iid", it.id + (extra ? " · " + extra : "")));
       return top;

@@ -2,12 +2,12 @@
 name: rapport
 description: >-
   Write a report as a self-contained HTML page with rapport, and revise it from the reader's in-browser feedback:
-  they select text to comment or flag it (Delete, AI slop, Too verbose, Unclear…). Use when the user asks for a
-  report, write-up, analysis, summary or "HTML report"; says "apply/revise the rapport feedback" or "I left
-  comments"; has a folder with report.md and .rapport/; wants a report published to Confluence or a Confluence
-  page's edits brought back; asks to digest their writing log; wants to find, list or re-serve earlier reports
-  (rapport list, rapport hub); wants report style or behaviour changed (rapport.toml); or wants a new report
-  module (side-by-side code, collapsible sections, gifs…).
+  they select text to comment, flag it (Delete…) or ask about it (Discuss), which you answer in a short thread.
+  Use when the user asks for a report, write-up, analysis, summary or "HTML report"; says "apply/revise the
+  rapport feedback" or "I left comments"; has a folder with report.md and .rapport/; wants a report published to
+  Confluence or a Confluence page's edits brought back; asks to digest their writing log; wants to find, list or
+  re-serve earlier reports (rapport list, rapport hub); wants report style or behaviour changed (rapport.toml); or
+  wants a new report module (side-by-side code, collapsible sections, gifs…).
 license: MIT
 compatibility: Needs uv (or Python 3.11+ with requirements.txt installed) on macOS or Linux.
 ---
@@ -39,11 +39,12 @@ For "apply the feedback", "I left comments", "revise": start here, skip the step
    - `do:` is the user's instruction for the action they chose. A comment-only item has no `do:`: the comment is the request.
    - `whole report` items have no lines. `[whole image]` (table, code…) is about that block. `title block (front matter)` is the `+++` block.
 2. **Edit only what the items ask.** After a round the page puts a margin bar on every block changed since it began, and hovering shows the reader your note. A drive-by rewrite is a bar nobody can explain. If an edit needs a matching change elsewhere (summary, cross-reference, a number), make it and say so in the note.
-3. **Resolve each item you addressed:** `rapport feedback resolve FB-1 --note "<what you changed>" -C <dir>`. Write the note for the reader, specific ("Cut to two sentences; kept the p99 figure"). One call per item; several ids only when one change covers them, and all must be open or the call fails. Leave an item you didn't act on open, and say why.
-4. **`learn:` lines** ask you to propose one short, general writing rule. Show the user the exact rule and where it would apply (`--scope user`: all their reports; `project`: beside the nearest `rapport.toml`, else the git root, else the report folder), and ask. Only on a yes, run the `writing add` command with `--approved -C <dir>`; `--avoid` is for a banned phrase. With the writing log on, the line says the item is kept for the next digest instead: propose only if the comment itself states a general rule.
-5. Tell the user briefly what changed, and the new version. Run `rapport serve --detach -C <dir>` and give the URL: the server may have stopped while the reader was away.
+3. **Editing is the default.** Reply instead only when the item is marked `REPLY` (Discuss), its comment is an open question to you, or it asks for your view, pushback, options or an explanation before any change: `rapport feedback reply FB-1 "<text>" -C <dir>`. At most three short sentences, direct: no preamble, no restating the question, no offers to help further. The item then waits for the reader; leave it. When they answer in its thread (`reader:`) asking for a change, edit and resolve with a note as usual.
+4. **Resolve each item you addressed:** `rapport feedback resolve FB-1 --note "<what you changed>" -C <dir>`. Write the note for the reader, specific ("Cut to two sentences; kept the p99 figure"). One call per item; several ids only when one change covers them, and none may be resolved already or the call fails. Leave an item you didn't act on open, and say why.
+5. **`learn:` lines** ask you to propose one short, general writing rule. Show the user the exact rule and where it would apply (`--scope user`: all their reports; `project`: beside the nearest `rapport.toml`, else the git root, else the report folder), and ask. Only on a yes, run the `writing add` command with `--approved -C <dir>`; `--avoid` is for a banned phrase. With the writing log on, the line says the item is kept for the next digest instead: propose only if the comment itself states a general rule.
+6. Tell the user briefly what changed, the new version, and which items you replied to on the page. Run `rapport serve --detach -C <dir>` and give the URL: the server may have stopped while the reader was away.
 
-Feedback given in chat gets the same treatment. To record it: `rapport feedback add "<comment>" --quote "<exact text>" [--action verbose]`, or `--block <id>` for an image, table or code block (ids: the `blocks` keys in `.rapport/blocks.json`, written by `build` and `serve`). With neither it's about the whole report.
+Feedback given in chat gets the same treatment. To record it: `rapport feedback add "<comment>" --quote "<exact text>" [--action delete]`, or `--block <id>` for an image, table or code block (ids: the `blocks` keys in `.rapport/blocks.json`, written by `build` and `serve`). With neither it's about the whole report.
 
 ## Finding earlier reports
 

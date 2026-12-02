@@ -27,7 +27,7 @@ A report's review state lives in `.rapport/` next to report.md:
 
 | file | holds |
 |---|---|
-| `feedback.json` | reader feedback, open and resolved |
+| `feedback.json` | reader feedback. Each item's `status` is `open` (the agent's turn), `waiting` (the agent replied in its `thread`: the reader's turn) or `resolved`; a thread the reader resolved has `"resolution": {"by": "reader"}` and no version |
 | `state.json` | report version and resolve notes |
 | `blocks.json` | block index, rewritten by `build` and each `serve` rebuild (`lint` and `feedback add` build without writing it) |
 | `rounds.json` | the blocks as they were when each feedback round began, for the change bars |

@@ -1,6 +1,6 @@
 import pytest
 
-from conftest import write
+from conftest import old_actions, write
 from rapport_core import config as config_mod
 from rapport_core.util import RapportError
 
@@ -49,10 +49,10 @@ def test_feedback_actions_merge_by_id(report, isolated_home):
     d = report("x\n")
     write(isolated_home / "proj/rapport.toml", """
 [[modules.feedback.actions]]
-id = "verbose"
-label = "Shorter please"
+id = "discuss"
+label = "Ask"
 [[modules.feedback.actions]]
-id = "unclear"
+id = "delete"
 enabled = false
 [[modules.feedback.actions]]
 id = "cite"
@@ -61,11 +61,20 @@ instruction_file = "prompts/cite.md"
 """)
     cfg = load(d)
     acts = {a["id"]: a for a in cfg.module("feedback")["actions"]}
-    assert acts["verbose"]["label"] == "Shorter please"
-    assert acts["verbose"]["key"] == "v"                       # untouched fields survive
-    assert "unclear" not in acts
+    assert acts["discuss"]["label"] == "Ask"
+    assert acts["discuss"]["key"] == "q" and acts["discuss"]["reply"] is True    # untouched fields survive
+    assert "delete" not in acts
     assert acts["cite"]["instruction_file"] == str((isolated_home / "proj/prompts/cite.md").resolve())
-    assert list(acts) == ["delete", "slop", "verbose", "cite"]
+    assert list(acts) == ["discuss", "cite"]
+
+
+def test_the_old_quick_actions_come_back_from_their_recipe(report, isolated_home):
+    """config.md prints AI slop, Too verbose and Unclear for whoever wants them back."""
+    write(isolated_home / "proj/rapport.toml", old_actions())
+    cfg = load(report("x\n"))
+    acts = {a["id"]: a for a in cfg.module("feedback")["actions"]}
+    assert list(acts) == ["delete", "discuss", "slop", "verbose", "unclear"] and not cfg.warnings
+    assert (acts["slop"]["label"], acts["slop"]["learn"], acts["verbose"]["key"]) == ("AI slop", "ask", "v")
 
 
 def test_preset_resolved_first_and_slotted_low(report, isolated_home):
@@ -127,9 +136,9 @@ def test_feedback_action_keys_are_checked(report, isolated_home):
     from conftest import write
     from rapport_core.config import load_for_report
     write(isolated_home / "proj/rapport.toml",
-          '[[modules.feedback.actions]]\nid = "cite"\nlabel = "Cite"\nkey = "v"\n'
+          '[[modules.feedback.actions]]\nid = "cite"\nlabel = "Cite"\nkey = "q"\n'
           '[[modules.feedback.actions]]\nid = "chat"\nlabel = "Chat"\nkey = "c"\n')
     cfg, _ = load_for_report(report("x\n"))
     joined = "\n".join(cfg.warnings)
-    assert "actions 'verbose' and 'cite' share the key 'v'" in joined
+    assert "actions 'discuss' and 'cite' share the key 'q'" in joined
     assert "key 'c' is taken by Comment" in joined

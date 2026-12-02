@@ -6,6 +6,13 @@ the browser) and by `rapport feedback add`; the agent reads them with `rapport
 feedback`, which re-locates every item in the *current* report.md (exact →
 whitespace-insensitive → fuzzy) and joins it with the configured instruction
 for its action(s).
+
+An item's status says whose turn it is: "open" (the agent's), "waiting" (the
+agent replied in its thread; the reader's) or "resolved". The thread is a list
+of {"by": "agent"|"reader", "text", "at"} after the item's own comment, which
+opens it. The agent resolves with a note and a new version; a reader who
+closes a thread resolves it with {"by": "reader", "at"} and no version, since
+the report didn't change.
 """
 
 from __future__ import annotations
@@ -23,6 +30,7 @@ from .util import NotFound, RapportError, bump_version, collapse_ws, read_state
 
 MAX_COMMENT = 10_000
 MAX_QUOTE = 5_000
+MAX_REPLY = 600         # an agent's reply in a thread: a few short sentences, never an essay
 
 
 def now() -> str:
@@ -95,12 +103,12 @@ class Store:
             self.save(data)
 
     def resolve(self, ids: list[str], note: str) -> tuple[list[dict], int]:
-        """Resolve open items and bump the report version, as one step: parallel
-        resolves (an agent's concurrent tool calls) each get their own version."""
+        """Resolve open (or waiting) items and bump the report version, as one step:
+        parallel resolves (an agent's concurrent tool calls) each get their own version."""
         with self.locked():
             data = self.load()
             items = [_find(data, i) for i in ids]
-            done = [i["id"] for i in items if i.get("status") != "open"]
+            done = [i["id"] for i in items if i.get("status") not in UNRESOLVED]
             if done:
                 raise RapportError(f"not open: {', '.join(done)} (see `rapport feedback --all`)")
             version = bump_version(self.report_dir, note)
@@ -121,6 +129,48 @@ class Store:
                 item["updated"] = now()
             self.save(data)
             return items
+
+    def get(self, item_id: str) -> dict:
+        return _find(self.load(), item_id)
+
+    # ── threads: the agent answers instead of editing; the reader answers back or closes ── #
+    def reply(self, item_id: str, by: str, text: str, blocks: dict | None = None, version=None) -> dict:
+        """Add a message to an item's thread and pass the turn: the agent's reply waits for
+        the reader, the reader's answer opens the item again. That answer is new feedback, so
+        with the block index it was written on it joins the open feedback round like a new
+        comment (or starts one): an edit it asks for is marked against the page as it is now."""
+        with self.locked():
+            data = self.load()
+            item = _find(data, item_id)
+            if item.get("status") not in UNRESOLVED:
+                raise RapportError(f"{item['id']} is resolved: nothing to reply to")
+            if by == "reader" and item.get("status") == "waiting" and blocks is not None:
+                others = [i for i in data["items"] if i is not item]
+                item["round"] = round_for(self.report_dir, others, blocks, version)
+            item.setdefault("thread", []).append({"by": by, "text": text, "at": now()})
+            item["status"] = "waiting" if by == "agent" else "open"
+            item["updated"] = now()
+            self.save(data)
+            return item
+
+    def close(self, item_id: str, text: str = "") -> dict:
+        """The reader resolves a thread, with a last word if they typed one. Nothing in the
+        report changed: no version, no note, so no change bar and no writing-log entry."""
+        with self.locked():
+            data = self.load()
+            item = _find(data, item_id)
+            if item.get("status") not in UNRESOLVED:
+                raise RapportError(f"{item['id']} is already resolved")
+            if text:
+                item.setdefault("thread", []).append({"by": "reader", "text": text, "at": now()})
+            item["status"] = "resolved"
+            item["resolution"] = {"by": "reader", "at": now()}
+            item["updated"] = now()
+            self.save(data)
+            return item
+
+
+UNRESOLVED = ("open", "waiting")
 
 
 def _same_target(a: dict, b: dict) -> bool:
@@ -219,9 +269,11 @@ def make_item(payload: dict, cfg, blocks: dict, version: int) -> dict:
             "report_version": version}
 
 
-def update_fields(payload: dict, cfg) -> dict:
+def update_fields(payload: dict, cfg, keep=()) -> dict:
+    """The fields of an edit. Actions the item already has stay valid (`keep`), even once
+    they are no longer configured, so the reader can still change an old item's comment."""
     out = {}
-    actions_cfg = {a["id"] for a in actions_config(cfg)}
+    actions_cfg = {a["id"] for a in actions_config(cfg)} | set(keep)
     if "actions" in payload:
         acts = [str(a) for a in _typed(payload["actions"], list, "actions")]
         bad = [a for a in acts if a not in actions_cfg]
@@ -234,6 +286,27 @@ def update_fields(payload: dict, cfg) -> dict:
             raise RapportError("comment too long")
         out["comment"] = c
     return out
+
+
+def reader_reply(payload: dict, required: bool = True) -> str:
+    """The text of the reader's answer in a thread (optional when they resolve it)."""
+    text = str(payload.get("text") or "").strip()
+    if required and not text:
+        raise RapportError("write a reply first")
+    if len(text) > MAX_COMMENT:
+        raise RapportError("reply too long")
+    return text
+
+
+def agent_reply(text: str) -> str:
+    """The agent's reply, kept short by a hard limit rather than by asking nicely."""
+    text = (text or "").strip()
+    if not text:
+        raise RapportError("the reply is empty")
+    if len(text) > MAX_REPLY:
+        raise RapportError(f"reply too long: {len(text)} characters, at most {MAX_REPLY}. Cut it to the point: "
+                           "at most three short sentences, no preamble, no restating the question")
+    return text
 
 
 # ── locating items in the current source ─────────────────────────────────────── #
@@ -368,17 +441,20 @@ def describe(items: list[dict], cfg, source: str) -> list[dict]:
     for item in items:
         t = item.get("target", {})
         lines, status = locate(t, source) if t.get("kind") != "report" else (None, "n/a")
-        labels, todo, learn = [], [], []
+        labels, todo, learn, gone, reply = [], [], [], [], False
         for a in item.get("actions", []):
             conf = acts.get(a)
             label = (conf or {}).get("label") or item.get("action_labels", {}).get(a, {}).get("label", a)
             labels.append(label)
-            if conf:
-                instr = instruction_for(conf)
-                if instr:
-                    todo.append(instr)
-                if conf.get("learn", "none") in LEARN_TEXT:
-                    learn.append(conf["learn"])
+            if not conf:
+                gone.append(a)      # an item from before the action was removed from config
+                continue
+            reply = reply or conf.get("reply") is True
+            instr = instruction_for(conf)
+            if instr:
+                todo.append(instr)
+            if conf.get("learn", "none") in LEARN_TEXT:
+                learn.append(conf["learn"])
         quote_ok = None
         if t.get("quote") and lines:
             located = "\n".join(source.split("\n")[lines[0] - 1:lines[1]])
@@ -386,18 +462,33 @@ def describe(items: list[dict], cfg, source: str) -> list[dict]:
         if learn and writinglog.enabled(cfg):
             learn = ["logged"]
         out.append({**item, "labels": labels or ["Comment"], "instructions": todo, "learn": learn,
+                    "reply": reply, "unconfigured": gone, "thread": item.get("thread") or [],
                     "located": {"lines": lines, "status": status, "quote_found": quote_ok}})
     return out
 
 
-def format_items(described: list[dict], source_name: str, source: str, version) -> str:
+def _status_tag(d: dict) -> str:
+    if d.get("status") == "waiting":
+        return " · WAITING for the reader"
+    if d.get("status") != "resolved":
+        return ""
+    res = d.get("resolution") or {}
+    return " · RESOLVED by the reader" if res.get("by") == "reader" else f" · RESOLVED v{res.get('version', '?')}"
+
+
+def format_items(described: list[dict], source_name: str, source: str, version, waiting=()) -> str:
+    """The agent's to-do list. `waiting`: ids of the items it replied to, named last so
+    they don't look lost (they're the reader's turn, not the agent's)."""
     open_n = sum(1 for d in described if d.get("status") == "open")
     rows = source.split("\n")
     out = [f"rapport feedback — {open_n} open · {source_name} · v{version}"]
+    tail = [f"waiting for the reader: {', '.join(waiting)}"] if waiting else []
     if not described:
-        out.append("Nothing to do.")
-        return "\n".join(out)
+        return "\n".join(out + ["Nothing to do."] + tail)
     out.append(f"Apply each item to {source_name}, then: rapport feedback resolve <ids> --note \"<what changed>\"")
+    if any(d.get("reply") and d.get("status") == "open" for d in described):
+        out.append("REPLY items: don't edit; answer in the thread: rapport feedback reply <id> \"<at most three short "
+                   "sentences>\". Edit only once the reader asks for it there.")
     # whole-report items last
     for d in sorted(described, key=lambda x: x.get("target", {}).get("kind") == "report"):
         t = d.get("target", {})
@@ -421,13 +512,17 @@ def format_items(described: list[dict], source_name: str, source: str, version) 
                 where.append(f"[whole {t.get('module', 'block')}]")
             if t.get("region"):
                 where.append(f"in “{t['region']}”")
-        status = "" if d.get("status") == "open" else f" · RESOLVED v{d.get('resolution', {}).get('version', '?')}"
+        labels = [f"{x} ({a}: no longer configured)" if a in d.get("unconfigured", []) else x
+                  for x, a in zip(d["labels"], d.get("actions") or [])] or d["labels"]
         out.append("")
-        out.append(f"{d['id']} · {', '.join(d['labels'])} · " + " · ".join(where) + status)
+        out.append(f"{d['id']} · {', '.join(labels)}" + (" · REPLY" if d.get("reply") else "") + " · "
+                   + " · ".join(where) + _status_tag(d))
         for instr in d["instructions"]:
             out.append(f"  do: {instr}")
         if d.get("comment"):
             out.append(f"  comment: {d['comment']}")
+        for msg in d.get("thread") or []:
+            out.append(f"  {msg.get('by', '?')}: {msg.get('text', '')}")
         if t.get("quote"):
             q = collapse_ws(t["quote"])
             out.append(f"  quote: \"{q[:240]}{'…' if len(q) > 240 else ''}\"")
@@ -444,6 +539,8 @@ def format_items(described: list[dict], source_name: str, source: str, version) 
             out.append(f"  learn: {LEARN_TEXT[learn]}")
         if d.get("resolution", {}).get("note"):
             out.append(f"  resolved: {d['resolution']['note']}")
+    if tail:
+        out += [""] + tail
     return "\n".join(out)
 
 
@@ -475,15 +572,20 @@ def cli(args, report_dir: Path) -> int:
         writinglog.owner_edits(report_dir, cfg, build(report_dir, None, write=False).blocks, f"feedback {action}")
     if action == "list":
         items = store.items()
+        waiting = [i["id"] for i in items if i.get("status") == "waiting"]
         if not getattr(args, "all", False):
             items = [i for i in items if i.get("status") == "open"]
         described = describe(items, cfg, source)
         version = read_state(report_dir).get("version", 1)
         if getattr(args, "json", False):
-            print(json.dumps({"version": version, "source": str(cfg.source_path), "items": described},
-                             indent=2, ensure_ascii=False))
+            print(json.dumps({"version": version, "source": str(cfg.source_path), "items": described,
+                              "waiting": waiting}, indent=2, ensure_ascii=False))
         else:
-            print(format_items(described, name, source, version))
+            print(format_items(described, name, source, version, waiting))
+        return 0
+    if action == "reply":
+        item = store.reply(args.id, "agent", agent_reply(args.text))
+        print(f"replied to {item['id']}: it waits for the reader now")
         return 0
     if action == "resolve":
         items, version = store.resolve(args.ids, args.note)
@@ -492,7 +594,9 @@ def cli(args, report_dir: Path) -> int:
         return 0
     if action == "reopen":
         data = store.load()
-        writinglog.reopened(report_dir, cfg, [_find(data, i) for i in args.ids if i])
+        # a fix the reader rejected; not a thread they closed themselves (no fix, no version)
+        writinglog.reopened(report_dir, cfg, [it for it in (_find(data, i) for i in args.ids if i)
+                                              if (it.get("resolution") or {}).get("by") != "reader"])
         items = store.reopen(args.ids)
         print("reopened " + ", ".join(i["id"] for i in items))
         return 0

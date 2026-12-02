@@ -185,9 +185,9 @@ def test_alt_shortcut_saves_action(served, page):
     d, app, url = served()
     open_page(page, url)
     select(page, "A second paragraph")
-    page.keyboard.press("Alt+KeyV")
+    page.keyboard.press("Alt+KeyQ")
     it = wait_for(lambda: items(d))
-    assert it and it[0]["actions"] == ["verbose"]
+    assert it and it[0]["actions"] == ["discuss"]
 
 
 def test_action_plus_comment_combine(served, page):
@@ -195,12 +195,12 @@ def test_action_plus_comment_combine(served, page):
     open_page(page, url)
     select(page, "A second paragraph")
     page.keyboard.type("cut")
-    page.click(".rp-fb-win .rp-fb-chip[data-a=slop]")          # with text typed, it's a tag
-    assert page.get_attribute(".rp-fb-win .rp-fb-chip[data-a=slop]", "aria-pressed") == "true"
+    page.click(".rp-fb-win .rp-fb-chip[data-a=discuss]")       # with text typed, it's a tag
+    assert page.get_attribute(".rp-fb-win .rp-fb-chip[data-a=discuss]", "aria-pressed") == "true"
     assert not items(d)
     page.click(".rp-fb-win .rp-primary")
     it = wait_for(lambda: items(d))
-    assert it[0]["actions"] == ["slop"] and it[0]["comment"] == "cut"
+    assert it[0]["actions"] == ["discuss"] and it[0]["comment"] == "cut"
 
 
 def test_block_comment_on_gif(served, page):
@@ -222,10 +222,10 @@ def test_click_highlight_opens_item_and_edit(served, page):
     d, app, url = served()
     open_page(page, url)
     select(page, "different words entirely")
-    page.click(".rp-fb-win .rp-fb-chip[data-a=verbose]")
+    page.click(".rp-fb-win .rp-fb-chip[data-a=discuss]")
     wait_for(lambda: items(d))
     page.reload()
-    page.wait_for_function("CSS.highlights.has('rp-fb-accent')")
+    page.wait_for_function("CSS.highlights.has('rp-fb-violet')")
     box = page.evaluate(FIND, ["words entirely"])
     page.mouse.click((box["x1"] + box["x2"]) / 2, box["y"])
     page.wait_for_selector(".rp-fb-win:not([hidden])")
@@ -276,9 +276,9 @@ def test_bar_mode(served, page):
     open_page(page, url)
     select(page, "A second paragraph")
     assert page.is_visible(".rp-fb-bar") and page.is_hidden(".rp-fb-win")
-    page.keyboard.press("v")
+    page.keyboard.press("q")
     it = wait_for(lambda: items(d))
-    assert it and it[0]["actions"] == ["verbose"]
+    assert it and it[0]["actions"] == ["discuss"]
     select(page, "different words")
     page.keyboard.press("c")
     assert page.is_visible(".rp-fb-win")
@@ -289,7 +289,7 @@ def test_panel_reveals_collapsed_item_and_shows_resolution(served, page):
     block = next(k for k, v in app.blocks.items() if v["src"].startswith("Hidden sentence"))
     s = Store(d)
     a = s.add({"target": {"kind": "text", "blocks": [block], "quote": "Hidden sentence", "lines": [12, 12]},
-               "actions": ["unclear"], "comment": ""})
+               "actions": ["discuss"], "comment": ""})
     b = s.add({"target": {"kind": "report"}, "actions": [], "comment": "Add a timeline"})
     first = app.build_id
     s.resolve([b["id"]], "Added a timeline section")
@@ -392,7 +392,7 @@ def test_stale_token_reloads(served, page):
     app.token = "rotated"
     select(page, "A second paragraph")
     with page.expect_navigation(timeout=5000):
-        page.click(".rp-fb-win .rp-fb-chip[data-a=verbose]")
+        page.click(".rp-fb-win .rp-fb-chip[data-a=discuss]")
         page.wait_for_selector(".rp-fb-toast:has-text('Session changed — reloading…')")   # said before it reloads
 
 
@@ -404,6 +404,73 @@ def test_feedback_from_elsewhere_shows_up_once(served, page):
     page.wait_for_function("document.querySelector('.rp-fb-chipbtn .rp-n').textContent === '1'", timeout=5000)
     page.wait_for_timeout(1500)                                     # another poll or so: no second event
     assert page.evaluate("window.__changed") == 1
+
+
+def test_a_thread_the_agent_answers_live(served, page):
+    """Discuss: the agent's reply (from the CLI) arrives on the open page, the reader answers it,
+    and then resolves the thread without the report changing."""
+    from rapport_core.cli import main
+    from rapport_core.util import read_state
+    d, app, url = served()
+    open_page(page, url)
+    select(page, "every request missed the cache once")
+    page.keyboard.type("Why only once?")
+    page.click(".rp-fb-win .rp-fb-chip[data-a=discuss]")
+    page.click(".rp-fb-win .rp-primary")
+    assert wait_for(lambda: items(d) and items(d)[0]["actions"] == ["discuss"])
+    page.wait_for_selector(".rp-fb-win", state="hidden")
+    assert page.query_selector(".rp-fb-replydot") is None
+
+    assert main(["feedback", "reply", "FB-1", "After the deploy the new keys are cached.", "-C", str(d)]) == 0
+    page.wait_for_selector(".rp-fb-replydot", timeout=5000)                 # live, no reload
+    assert "rp-reply" in page.get_attribute(".rp-fb-chipbtn", "class")
+    assert "rp-reply" in page.get_attribute(".rp-fb-marker", "class")
+    page.click(".rp-fb-chipbtn")
+    assert page.text_content(".rp-fb-replies") == "1 reply"
+    first = page.locator(".rp-fb-list .rp-fb-item").first
+    assert "FB-1" in first.text_content() and "new keys are cached" in first.locator(".rp-fb-msg.rp-agent").text_content()
+    page.click(".rp-fb-ph .rp-x")
+
+    page.click(".rp-fb-replydot")
+    page.wait_for_selector(".rp-fb-win:not([hidden])")
+    assert page.locator(".rp-fb-win .rp-fb-msg").all_text_contents() == [
+        "YouWhy only once?", "AgentAfter the deploy the new keys are cached."]
+    assert page.is_hidden(".rp-fb-win .rp-fb-chips") and page.text_content(".rp-fb-win .rp-primary") == "Reply"
+    page.keyboard.type("Say that in the text.")                             # the box has the focus
+    page.keyboard.press("Enter")
+    assert wait_for(lambda: items(d)[0]["status"] == "open")
+    assert items(d)[0]["thread"][-1]["text"] == "Say that in the text."
+    page.wait_for_selector(".rp-fb-replydot", state="detached")             # the agent's turn: no dot
+
+    assert main(["feedback", "reply", "FB-1", "On second thought it's in the next line.", "-C", str(d)]) == 0
+    page.wait_for_selector(".rp-fb-replydot", timeout=5000)
+    page.click(".rp-fb-replydot")
+    page.wait_for_selector(".rp-fb-win:not([hidden])")
+    page.click(".rp-fb-win .rp-ok")                                         # Resolve
+    assert wait_for(lambda: items(d)[0]["status"] == "resolved")
+    assert items(d)[0]["resolution"]["by"] == "reader" and read_state(d).get("version", 1) == 1
+    page.wait_for_selector(".rp-fb-replydot", state="detached")
+    assert page.text_content(".rp-fb-chipbtn .rp-n") == "0" and page.query_selector(".rp-fb-change") is None
+    page.click(".rp-fb-chipbtn")
+    page.click(".rp-fb-filters >> text=Resolved")
+    assert "Resolved by you" in page.text_content(".rp-fb-list")
+
+
+def test_an_item_whose_action_is_no_longer_configured(served, page):
+    """A feedback.json from before AI slop left the defaults: it shows, opens and edits without errors."""
+    d, app, url = served()
+    block = next(k for k, v in app.blocks.items() if v["src"].startswith("A second paragraph"))
+    Store(d).add({"target": {"kind": "text", "blocks": [block], "quote": "different words entirely"},
+                  "actions": ["slop"], "action_labels": {"slop": {"label": "AI slop"}}, "comment": ""})
+    open_page(page, url)
+    page.wait_for_function("CSS.highlights.has('rp-fb-neutral')")
+    page.click(".rp-fb-chipbtn")
+    assert "AI slop" in page.text_content(".rp-fb-list .rp-fb-tag")
+    page.click(".rp-fb-list .rp-fb-item")
+    page.wait_for_selector(".rp-fb-win:not([hidden])")
+    page.fill(".rp-fb-win textarea", "plainer")
+    page.click(".rp-fb-win .rp-primary")
+    assert wait_for(lambda: items(d)[0]["comment"] == "plainer") and items(d)[0]["actions"] == ["slop"]
 
 
 def test_a_page_open_across_a_restart_reloads(report, page):
@@ -468,10 +535,10 @@ def test_option_letters_type_in_the_comment_box(served, page):
     open_page(page, url)
     select(page, "A second paragraph")
     page.keyboard.type("Gr")
-    page.keyboard.press("Alt+KeyU")
-    page.keyboard.press("Alt+KeyS")
-    assert page.get_attribute(".rp-fb-win .rp-fb-chip[data-a=unclear]", "aria-pressed") == "false"
-    assert page.get_attribute(".rp-fb-win .rp-fb-chip[data-a=slop]", "aria-pressed") == "false"
+    page.keyboard.press("Alt+KeyQ")
+    page.keyboard.press("Alt+KeyD")
+    assert page.get_attribute(".rp-fb-win .rp-fb-chip[data-a=discuss]", "aria-pressed") == "false"
+    assert page.get_attribute(".rp-fb-win .rp-fb-chip[data-a=delete]", "aria-pressed") == "false"
     assert page.input_value(".rp-fb-win textarea").startswith("Gr")
 
 
@@ -479,7 +546,7 @@ def test_items_in_a_closed_section_mark_its_summary(served, page):
     d, app, url = served()
     block = next(k for k, v in app.blocks.items() if v["src"].startswith("Hidden sentence"))
     Store(d).add({"target": {"kind": "text", "blocks": [block], "quote": "Hidden sentence", "lines": [12, 12]},
-                  "actions": ["unclear"], "comment": ""})
+                  "actions": ["discuss"], "comment": ""})
     open_page(page, url)
     page.wait_for_selector(".rp-fb-marker")
     marker = page.locator(".rp-fb-marker").bounding_box()
@@ -639,7 +706,7 @@ def test_change_bars_after_a_round(served, page):
     a, b = _round(d, app, lambda t: t.replace("so every request missed the cache once after the deploy",
                                               "so each request missed once").replace(
                                   "A second paragraph with different words entirely.\n\n", ""),
-                  [("The cache key", {"actions": ["verbose"], "comment": "say it shorter"}),
+                  [("The cache key", {"actions": ["discuss"], "comment": "say it shorter"}),
                    ("A second paragraph", {"actions": ["delete"]})])
     open_page(page, url)
     page.wait_for_selector(".rp-fb-change")
@@ -658,7 +725,7 @@ def test_change_bars_after_a_round(served, page):
     bar.hover()
     page.wait_for_selector(".rp-fb-card", state="visible")
     text = page.text_content(".rp-fb-card")
-    assert f"fixed {a['id']}" in text and "say it shorter" in text and "Too verbose" in text
+    assert f"fixed {a['id']}" in text and "say it shorter" in text and "Discuss" in text
     assert page.evaluate("[...CSS.highlights.get('rp-fb-added')].map(r => r.toString())") == ["each", "once."]
     assert "every" in page.text_content(".rp-fb-card-del del")      # removed words, struck through
     cut.hover()
@@ -702,7 +769,7 @@ def test_an_added_block_is_green_and_lights_up_whole(served, page):
 def test_change_bars_follow_config_and_a_closed_section(served, page):
     d, app, url = served(sets=["modules.feedback.changes=false"])
     _round(d, app, lambda t: t.replace("Hidden sentence inside", "Clearer sentence inside"),
-           [("Hidden sentence", {"actions": ["unclear"]})])
+           [("Hidden sentence", {"actions": ["discuss"]})])
     open_page(page, url)
     page.wait_for_selector(".rp-fb-chgbtn", state="visible")
     assert page.query_selector(".rp-fb-change") is None             # off by config until switched on

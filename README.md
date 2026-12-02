@@ -9,7 +9,7 @@
 
 Getting a report from an agent is quick. Fixing it in chat is not: "the third paragraph in section two is too long" gets old fast.
 
-With rapport, you review the report like a document instead. Select a sentence, type a comment or flag it with one click, and tell your agent to apply the feedback. It knows exactly where each comment sits, fixes it, and the page reloads in front of you.
+With rapport, you review the report like a document instead. Select a sentence, type a comment or flag it with one click, and tell your agent to apply the feedback. It knows exactly where each comment sits, fixes it, and the page reloads in front of you. Not sure yet? Mark a passage **Discuss**: the agent answers right there, in a sentence or three, and edits only once you ask.
 
 The finished report is a single HTML file. It opens anywhere, works offline, and is easy to send around.
 

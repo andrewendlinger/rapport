@@ -224,7 +224,7 @@ The first script on the page is the kernel, `Rapport`; the module scripts follow
 | `server:down` | live-reload, when the server stops answering, or another report answers at its address | none |
 | `server:up` | live-reload, when it answers again after being down | none |
 | `<module>:changed` | live-reload, when the stored state of a module with a `server.py` changed (here, in another tab, or from another process) | the `/api/meta` response: `{build_id, errors, version, revs, dir}` |
-| `feedback:changed` | the same, for the feedback module: a comment added or resolved, here or from the CLI | the `/api/meta` response |
+| `feedback:changed` | the same, for the feedback module: a comment added, answered or resolved, here or from the CLI | the `/api/meta` response |
 
 Only served pages (`rapport serve`) emit the `server:` and `:changed` events.
 

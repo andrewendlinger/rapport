@@ -12,6 +12,7 @@ import pytest
 from rapport_core.feedback import Store
 from rapport_core import serve
 from rapport_core.serve import idle_limit, idle_stop, make_server, read_server
+from rapport_core.util import read_state
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -51,7 +52,7 @@ def test_serves_page_with_feedback_layer(server):
 def test_writes_need_token_and_host(server):
     d, app, url = server
     para = next(k for k, v in app.blocks.items() if v["module"] == "paragraph")
-    payload = {"target": {"kind": "text", "blocks": [para], "quote": "A paragraph"}, "actions": ["verbose"]}
+    payload = {"target": {"kind": "text", "blocks": [para], "quote": "A paragraph"}, "actions": ["discuss"]}
     assert req(url + "api/m/feedback/", "POST", payload)[0] == 403
     assert req(url + "api/meta", host="evil.example:80")[0] == 403
     code, item = req(url + "api/m/feedback/", "POST", payload, app.token)
@@ -67,7 +68,7 @@ def test_writes_need_token_and_host(server):
 def test_feedback_answer_carries_the_changes_of_the_last_round(server):
     d, app, url = server
     para = next(k for k, v in app.blocks.items() if v["module"] == "paragraph")
-    payload = {"target": {"kind": "text", "blocks": [para], "quote": "A paragraph"}, "actions": ["verbose"]}
+    payload = {"target": {"kind": "text", "blocks": [para], "quote": "A paragraph"}, "actions": ["discuss"]}
     code, item = req(url + "api/m/feedback/", "POST", payload, app.token)
     assert code == 200 and item["round"] == 1
     assert req(url + "api/m/feedback/")[1]["changes"] is None
@@ -77,6 +78,38 @@ def test_feedback_answer_carries_the_changes_of_the_last_round(server):
     ch = req(url + "api/m/feedback/")[1]["changes"]
     assert [c["items"] for c in ch["changed"]] == [[item["id"]]]
     assert app.blocks[ch["changed"][0]["id"]]["src"] == "Shorter."
+
+
+def test_the_reader_answers_and_resolves_a_thread(server):
+    d, app, url = server
+    para = next(k for k, v in app.blocks.items() if v["module"] == "paragraph")
+    payload = {"target": {"kind": "text", "blocks": [para], "quote": "A paragraph"}, "actions": ["discuss"]}
+    assert req(url + "api/m/feedback/", "POST", payload, app.token)[0] == 200
+    Store(d).reply("FB-1", "agent", "It introduces the report.")
+    one = url + "api/m/feedback/FB-1/"
+    assert req(one + "reply", "POST", {"text": "ok"})[0] == 403                       # writes need the token
+    assert req(one + "reply", "POST", {"text": " "}, app.token) == (400, {"error": "write a reply first"})
+    assert req(url + "api/m/feedback/FB-9/reply", "POST", {"text": "x"}, app.token)[0] == 404
+    code, it = req(one + "reply", "POST", {"text": "Then say so."}, app.token)
+    assert code == 200 and it["status"] == "open" and it["thread"][-1] == {**it["thread"][-1], "by": "reader",
+                                                                          "text": "Then say so."}
+    Store(d).reply("FB-1", "agent", "I'd rather keep it: the title says so.")
+    code, it = req(one + "resolve", "POST", {"text": "Fine."}, app.token)
+    assert code == 200 and it["status"] == "resolved" and it["resolution"]["by"] == "reader"
+    assert "version" not in it["resolution"] and it["thread"][-1]["text"] == "Fine."
+    assert read_state(d).get("version", 1) == 1                                         # nothing was edited
+    assert req(one + "resolve", "POST", {}, app.token)[0] == 400
+    assert req(one + "reply", "POST", {"text": "x"}, app.token)[0] == 400
+    assert req(url + "api/m/feedback/")[1]["changes"] is None
+
+
+def test_an_old_item_with_an_action_no_longer_configured_can_be_edited(server):
+    d, app, url = server
+    Store(d).add({"target": {"kind": "report"}, "actions": ["slop"], "comment": "",
+                  "action_labels": {"slop": {"label": "AI slop"}}})
+    code, it = req(url + "api/m/feedback/FB-1", "PATCH", {"actions": ["slop"], "comment": "plainer"}, app.token)
+    assert code == 200 and it["comment"] == "plainer"
+    assert req(url + "api/m/feedback/FB-1", "PATCH", {"actions": ["slop", "nope"]}, app.token)[0] == 400
 
 
 def test_feedback_is_a_module_and_keeps_its_file(server):
@@ -267,7 +300,7 @@ def test_input_validation(server):
     conn.endheaders()
     assert conn.getresponse().status == 400
     conn.close()
-    payload = {"target": {"kind": "text", "blocks": [para], "quote": "A paragraph"}, "actions": ["verbose"]}
+    payload = {"target": {"kind": "text", "blocks": [para], "quote": "A paragraph"}, "actions": ["discuss"]}
     assert req(url + "api/m/feedback/", "POST", payload, app.token)[0] == 200
     assert req(url + "api/m/feedback/FB-1", "PATCH", {"comment": "", "actions": []}, app.token)[0] == 400
     assert req(url + "api/m/feedback/FB-99", "PATCH", {"comment": "x"}, app.token)[0] == 404
