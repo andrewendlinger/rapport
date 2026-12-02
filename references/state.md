@@ -27,14 +27,16 @@ A report's review state lives in `.rapport/` next to report.md:
 
 | file | holds |
 |---|---|
-| `feedback.json` | reader feedback. Each item's `status` is `open` (the agent's turn), `waiting` (the agent replied in its `thread`: the reader's turn) or `resolved`; a thread the reader resolved has `"resolution": {"by": "reader"}` and no version |
-| `state.json` | report version and resolve notes (its `history` list is those notes, not the [history](#history) below) |
+| `feedback.json` | reader feedback. Each item's `status` is `open` (the agent's turn), `waiting` (the agent replied in its `thread`: the reader's turn) or `resolved`; a thread the reader resolved has `"resolution": {"by": "reader"}` and no version. `pass` is the version of the agent's pass in progress (below) |
+| `state.json` | report version and its notes, one per resolve or restore (its `history` list is those notes, not the [history](#history) below) |
 | `blocks.json` | block index and the files the build read in the report folder, rewritten by `build` and each `serve` rebuild (`lint` and `feedback add` build without writing it) |
 | `rounds.json` | the blocks as they were when each feedback round began, for the change bars |
 | `modules/<name>.json` | the state of a module with a `server.py` (a sign-off, a poll); `rapport modules state <name>` reads it |
 | `history/` | the report's [history](#history), a git repository |
 | `server.json`, `server.log`, `feedback.lock`, `history.lock`, `modules/<name>.lock` | review server (URL, pid, local token) and locking |
 | `confluence/` | Confluence sync ([confluence.md](confluence.md)): `export.html` from `export confluence`; `base.html` and `page.json`, the page as last recorded, which `diff` and `prepare` compare against; `publish.html`/`publish.json` from `prepare`, until `record`. Never committed, even with `commit_feedback`: in another checkout, `prepare` has no base and says how to make one |
+
+**Versions.** A version is one pass of the agent applying feedback, however many items it resolves. The first `rapport feedback resolve` after anything the reader did raises the version, and the rest of the pass shares it: the reader commenting, editing or deleting a comment, answering or closing a thread, and `feedback add` and `feedback reopen` all count; the agent's own replies don't. A history restore is a version of its own and ends the pass. A store without `pass` (an older report) starts a new version at the next resolve.
 
 The folder ignores itself: rapport keeps a `.gitignore` in it containing `*`, so `git add -A` skips it and a rebuild never dirties the tree. It's working data for one checkout: the block index churns, server.json holds a local token, and feedback is a conversation about a draft. The `.gitignore` starts with `# managed by rapport` and the build rewrites it to match the config. Replace that first line and rapport treats the file as yours and leaves it alone.
 
@@ -64,8 +66,8 @@ Each report keeps a history of its sources: a git repository whose git dir is `.
 | `start` | the first snapshot of a report that had no history: the report as it was then |
 | `edit` | `rapport serve` starting and `rapport build`, when the sources changed since the last snapshot; before a restore or `init --force`. Not serve's automatic rebuilds |
 | `round` | a feedback round begins (the reader's first comment while none is open): what the reader reviewed |
-| `resolve` | each `rapport feedback resolve`, after the version goes up |
-| `restore` | `rapport history restore`, after the version goes up |
+| `resolve` | each `rapport feedback resolve`, so a pass of several resolves has a snapshot each under one version |
+| `restore` | `rapport history restore`, a new version |
 | `publish` | `rapport confluence record` |
 | `save` | `rapport history save -m "…"` |
 
@@ -77,20 +79,20 @@ Each report keeps a history of its sources: a git repository whose git dir is `.
 - `rapport history restore <ref>`: the sources as they were then, as a new version (`state.json` notes "restored v3"), so the page's version matches its content. It rewrites nothing and loses nothing: changes since the last snapshot become an `edit` snapshot first, and the restore is a new snapshot that `restore` can undo. It never overwrites a file the history doesn't hold. Open feedback re-locates as after any edit.
 - `rapport history save -m "<message>"`: a checkpoint.
 
-A `<ref>` is `vN`, the snapshot that made version N: a `resolve` or a `restore` (the newest, if there are several). For a version nothing made, such as v1, it is the newest snapshot at that version. Or any git rev: a hash from the list, `HEAD~2`.
+A `<ref>` is `vN`, the newest snapshot at version N: the end of the pass that made it, or the round that followed (the report as the reader got it). Or any git rev: a hash from the list, `HEAD~2`.
 
 **For tools (stable):** every commit's author is `rapport`, and its message ends in git trailers:
 
 | trailer | value |
 |---|---|
 | `Rapport-Kind` | one of the kinds above |
-| `Rapport-Version` | the report version at that point |
+| `Rapport-Version` | the report version at that point, shared by the resolves of one pass |
 | `Rapport-Round` | the feedback round, when one is known (several: comma-separated) |
 | `Rapport-Items` | the feedback items, comma-separated (`FB-3, FB-4`) |
 | `Rapport-Restored` | `restore`: the full hash of the snapshot brought back |
 | `Rapport-Page`, `Rapport-Page-Version` | `publish`: the Confluence page id and version |
 
-A `resolve` subject is `vN: <note>`, a `restore` one `vN: restored v3` (or `restored <short rev>`); its body has one entry per item: the id and actions, an indented `quote:`, `comment:` and the `thread:` if there is one. `rapport history --json` prints `{report, total, snapshots}`; each snapshot has `rev`, `short`, `date` (ISO 8601), `kind`, `version`, `round` (the highest, or null), `items`, `subject`, `body` (the message without subject and trailers), `added`, `removed`, `files` (the paths it changed) and `trailers`. To read the repository yourself: `git --git-dir=.rapport/history --work-tree=. log`, from the report folder.
+A `resolve` subject is `vN · FB-3: <note>`, a `restore` one `vN: restored v3` (or `restored <short rev>`); its body has one entry per item: the id and actions, an indented `quote:`, `comment:` and the `thread:` if there is one. `rapport history --json` prints `{report, total, snapshots}`; each snapshot has `rev`, `short`, `date` (ISO 8601), `kind`, `version`, `round` (the highest, or null), `items`, `subject`, `body` (the message without subject and trailers), `added`, `removed`, `files` (the paths it changed) and `trailers`. To read the repository yourself: `git --git-dir=.rapport/history --work-tree=. log`, from the report folder.
 
 ## Writing log
 

@@ -95,11 +95,13 @@ def _edited(item: dict) -> bool:
 
 
 def shown_round(items: list[dict]) -> int | None:
-    """The round of the most recently resolved item: the one the page marks."""
+    """The round of the most recently resolved item: the one the page marks. A pass resolves
+    several items under one version; the latest of them decides."""
     done = [i for i in items if _edited(i) and _round(i) is not None]
     if not done:
         return None
-    last = max(done, key=lambda i: (i.get("resolution") or {}).get("version") or 0)
+    last = max(done, key=lambda i: ((i.get("resolution") or {}).get("version") or 0,
+                                    str((i.get("resolution") or {}).get("at") or "")))
     return _round(last)
 
 

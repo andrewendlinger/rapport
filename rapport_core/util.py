@@ -133,10 +133,12 @@ def write_state(report_dir: Path, state: dict) -> None:
     atomic_write(ensure_state_dir(report_dir) / STATE_FILE, json.dumps(state, indent=2) + "\n")
 
 
-def bump_version(report_dir: Path, note: str = "") -> int:
-    """Read-modify-write: callers that may race (feedback resolve) hold the feedback store's lock."""
+def bump_version(report_dir: Path, note: str = "", new: bool = True) -> int:
+    """A new version, with its first note; new=False adds the note to the current version (a
+    later resolve in the agent's pass: feedback.Store.resolve). Read-modify-write: callers that
+    may race (resolve, restore) hold the feedback store's lock."""
     state = read_state(report_dir)
-    state["version"] = int(state.get("version", 1)) + 1
+    state["version"] = int(state.get("version", 1)) + (1 if new else 0)
     if note:
         state.setdefault("history", []).append({"version": state["version"], "note": note})
     write_state(report_dir, state)

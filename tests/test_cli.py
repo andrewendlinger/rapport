@@ -192,7 +192,7 @@ def test_report_folder_as_a_plain_argument(capsys, report):
     code, out = run(capsys, "feedback", "resolve", "FB-2", "--note", "ok", str(d))
     assert code == 0 and "resolved FB-2 → v3" in out
     code, out = run(capsys, "feedback", "resolve", "FB-3", "--note", "ok", "FB-4", str(d))
-    assert code == 0 and "resolved FB-3, FB-4 → v4" in out
+    assert code == 0 and "resolved FB-3, FB-4 → v3, with FB-2 (one version per pass)" in out
     assert run(capsys, "feedback", "reopen", "FB-2", "-C", str(d), "FB-3")[0] == 0
     with pytest.raises(SystemExit):                                # other commands still reject extras
         main(["lint", str(d), "extra"])

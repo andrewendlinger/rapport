@@ -118,7 +118,7 @@ def test_rounds_and_resolves_are_snapshots_with_trailers(report, capsys):
     assert code == 0, out
     resolve, rnd, start = Repo(d).log()
     assert (rnd["kind"], rnd["round"], rnd["version"], rnd["files"]) == ("round", 1, 1, [])
-    assert resolve["subject"] == "v2: Cut Beta to two words" and resolve["files"] == ["report.md"]
+    assert resolve["subject"] == "v2 · FB-1, FB-2: Cut Beta to two words" and resolve["files"] == ["report.md"]
     assert resolve["trailers"] == {"Rapport-Kind": "resolve", "Rapport-Version": "2", "Rapport-Round": "1",
                                    "Rapport-Items": "FB-1, FB-2"}
     assert 'FB-1 · Comment\n  quote: "Beta"\n  comment: Shorter, please.\n    --- and keep the point' in resolve["body"]
@@ -208,27 +208,35 @@ def test_restore_round_trip(report, capsys):
     assert read_state(d)["version"] == 4
 
 
-def test_a_restore_and_parallel_resolves_each_get_their_own_version(report, capsys):
+def test_parallel_resolves_share_a_version_and_a_restore_gets_its_own(report, capsys):
     d = report(SRC)
     run(capsys, "history", "save", "-m", "first", "-C", str(d))
     write(d / "report.md", SRC + "\nLater.\n")
     run(capsys, "history", "save", "-m", "later", "-C", str(d))
     s = Store(d)
-    ids = [s.add({"target": {"kind": "report"}, "actions": [], "comment": f"c{i}"})["id"] for i in range(6)]
-    threads = [threading.Thread(target=s.resolve, args=([i], f"fixed {i}")) for i in ids]
-    threads.append(threading.Thread(target=history._restore, args=(Repo(d), history.settings(d), "HEAD~1")))
+    ids = [s.add({"target": {"kind": "report"}, "actions": [], "comment": f"c{i}"})["id"] for i in range(7)]
+
+    def resolve(i):             # what `rapport feedback resolve` does
+        items, version = s.resolve([i], f"fixed {i}")
+        history.resolved(d, None, items, version, f"fixed {i}")
+    threads = [threading.Thread(target=resolve, args=(i,)) for i in ids[:6]]
     [t.start() for t in threads]
     [t.join() for t in threads]
-    assert sorted(h["version"] for h in read_state(d)["history"]) == list(range(2, 9))
+    assert [h["version"] for h in read_state(d)["history"]] == [2] * 6           # one pass, one version
+    assert [e["version"] for e in Repo(d).log()[:6]] == [2] * 6                  # a snapshot per resolve
+    assert Repo(d).resolve("v2") == Repo(d).log()[0]["rev"]                       # vN: the end of the pass
+    assert run(capsys, "history", "restore", "HEAD~7", "-C", str(d))[0] == 0      # "first"
     assert (d / "report.md").read_text() == SRC
-    # the bump waits for the feedback store's lock, as a resolve's does
+    assert read_state(d)["version"] == 3 and Repo(d).log()[0]["subject"].startswith("v3: restored ")
+    assert s.resolve([ids[6]], "after the restore")[1] == 4                        # the restore ended the pass
+    # the restore's version waits for the feedback store's lock, as a resolve's does
     with s.locked():
         t = threading.Thread(target=history._restore, args=(Repo(d), history.settings(d), "HEAD~1"))
         t.start()
         t.join(1.0)
-        assert t.is_alive() and read_state(d)["version"] == 8
+        assert t.is_alive() and read_state(d)["version"] == 4
     t.join()
-    assert read_state(d)["version"] == 9
+    assert read_state(d)["version"] == 5
 
 
 def test_restore_never_overwrites_a_file_the_history_lacks(report, capsys):
@@ -253,14 +261,14 @@ def test_list_show_diff_and_refs(report, capsys):
     code, out = run(capsys, "history", "-C", str(d))
     lines = out.splitlines()
     assert lines[0].endswith("3 snapshots, newest first")
-    assert "resolve  v2   v2: Cut Beta  +1 -1" in lines[1] and "round    v1   Round 1 begins at v1  (no change)" in lines[2]
+    assert "resolve  v2   v2 · FB-1: Cut Beta  +1 -1" in lines[1] and "round    v1   Round 1 begins at v1  (no change)" in lines[2]
     data = json.loads(run(capsys, "history", "--json", "-n", "1", str(d))[1])
     assert data["total"] == 3 and [s["kind"] for s in data["snapshots"]] == ["resolve"]
     assert set(data["snapshots"][0]) == {"rev", "short", "date", "kind", "version", "round", "items", "subject",
                                          "body", "added", "removed", "files", "trailers"}
 
     out = run(capsys, "history", "show", "v2", str(d))[1]
-    assert "v2: Cut Beta" in out and "-Beta is far too long" in out and "+Beta is short." in out
+    assert "v2 · FB-1: Cut Beta" in out and "-Beta is far too long" in out and "+Beta is short." in out
     assert "(no change to the sources" in run(capsys, "history", "show", "v1", "-C", str(d))[1]    # v1: the round
     out = run(capsys, "history", "diff", "v2", "-C", str(d))[1]
     assert out.startswith("v2 → now") and "+New." in out

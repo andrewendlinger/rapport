@@ -390,7 +390,7 @@ A handler takes one argument, the request, and returns the answer: anything JSON
 | `query` | the query string: `?since=3` gives `{"since": "3"}` |
 | `store` | this module's state, below |
 | `config` | this module's resolved `[modules.<name>]` table |
-| `version` | the report version now (`rapport feedback resolve` bumps it) |
+| `version` | the report version now (the first `rapport feedback resolve` of the agent's pass raises it) |
 | `report_dir` | the report folder, a `Path` |
 | `blocks` | the block index of the last successful build: `{id: {module, lines, src, heading_path, section, text}}` |
 | `full_config` | that build's whole resolved config: `.get("report.source")`, `.module(name)` |

@@ -46,7 +46,7 @@ For "apply the feedback", "I left comments", "revise": start here, skip the step
 
 Feedback given in chat gets the same treatment. To record it: `rapport feedback add "<comment>" --quote "<exact text>" [--action delete]`, or `--block <id>` for an image, table or code block (ids: the `blocks` keys in `.rapport/blocks.json`, written by `build` and `serve`). With neither it's about the whole report.
 
-**History.** `rapport history` lists the report's snapshots (each round, resolve, edit); `history show <rev>` and `history diff <rev>` show a change, and `vN` names the one that made version N. Use it when a comment refers to an earlier state ("bring the table back") or to see why something changed. Run `history restore <rev>` only when the user asks.
+**History.** `rapport history` lists the report's snapshots (each round, resolve, edit); `history show <rev>` and `history diff <rev>` show a change, and `vN` names the report as version N ended. Use it when a comment refers to an earlier state ("bring the table back") or to see why something changed. Run `history restore <rev>` only when the user asks.
 
 ## Finding earlier reports
 

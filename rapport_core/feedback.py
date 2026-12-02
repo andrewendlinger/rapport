@@ -10,9 +10,16 @@ for its action(s).
 An item's status says whose turn it is: "open" (the agent's), "waiting" (the
 agent replied in its thread; the reader's) or "resolved". The thread is a list
 of {"by": "agent"|"reader", "text", "at"} after the item's own comment, which
-opens it. The agent resolves with a note and a new version; a reader who
+opens it. The agent resolves with a note and a version; a reader who
 closes a thread resolves it with {"by": "reader", "at"} and no version, since
 the report didn't change.
+
+A version is one pass of the agent applying feedback: the first resolve after
+any reader activity raises it, and the pass's later resolves share it. The
+store's "pass" key holds the version of the pass in progress; a resolve that
+raises the version sets it, and every reader action drops it (new_pass). A
+version raised elsewhere (a restore) no longer matches it, so the next resolve
+starts a new pass too.
 """
 
 from __future__ import annotations
@@ -76,6 +83,7 @@ class Store:
                 if dup:
                     return {**dup, "duplicate": True}
             item = {"id": f"FB-{data['next']}", "status": "open", "created": now(), "updated": now(), **fields}
+            new_pass(data)
             if blocks is not None:
                 item["round"] = round_for(self.report_dir, data["items"], blocks, fields.get("report_version"))
             data["next"] += 1
@@ -92,6 +100,7 @@ class Store:
                 validate({**item, **fields})
             item.update(fields)
             item["updated"] = now()
+            new_pass(data)
             self.save(data)
             return item
 
@@ -100,18 +109,21 @@ class Store:
             data = self.load()
             item = _find(data, item_id)
             data["items"].remove(item)
+            new_pass(data)
             self.save(data)
 
     def resolve(self, ids: list[str], note: str) -> tuple[list[dict], int]:
-        """Resolve open (or waiting) items and bump the report version, as one step:
-        parallel resolves (an agent's concurrent tool calls) each get their own version."""
+        """Resolve open (or waiting) items under the version of the agent's pass: the first
+        resolve since the reader last did anything raises the version, the rest of the pass
+        (parallel resolves, an agent's concurrent tool calls, included) share it."""
         with self.locked():
             data = self.load()
             items = [_find(data, i) for i in ids]
             done = [i["id"] for i in items if i.get("status") not in UNRESOLVED]
             if done:
                 raise RapportError(f"not open: {', '.join(done)} (see `rapport feedback --all`)")
-            version = bump_version(self.report_dir, note)
+            same = data.get("pass") == read_state(self.report_dir).get("version", 1)
+            version = data["pass"] = bump_version(self.report_dir, note, new=not same)
             for item in items:
                 item["status"] = "resolved"
                 item["resolution"] = {"note": note, "at": now(), "version": version}
@@ -127,6 +139,7 @@ class Store:
                 item["status"] = "open"
                 item.pop("resolution", None)
                 item["updated"] = now()
+            new_pass(data)
             self.save(data)
             return items
 
@@ -150,6 +163,8 @@ class Store:
             item.setdefault("thread", []).append({"by": by, "text": text, "at": now()})
             item["status"] = "waiting" if by == "agent" else "open"
             item["updated"] = now()
+            if by != "agent":           # the agent's reply is part of its pass
+                new_pass(data)
             self.save(data)
             return item
 
@@ -166,11 +181,18 @@ class Store:
             item["status"] = "resolved"
             item["resolution"] = {"by": "reader", "at": now()}
             item["updated"] = now()
+            new_pass(data)
             self.save(data)
             return item
 
 
 UNRESOLVED = ("open", "waiting")
+
+
+def new_pass(data: dict) -> None:
+    """The reader did something (commented, edited or deleted a comment, answered or closed a
+    thread, or the item was reopened): the agent's next resolve starts a new version."""
+    data.pop("pass", None)
 
 
 def _same_target(a: dict, b: dict) -> bool:
@@ -589,7 +611,11 @@ def cli(args, report_dir: Path) -> int:
         return 0
     if action == "resolve":
         items, version = store.resolve(args.ids, args.note)
-        print(f"resolved {', '.join(i['id'] for i in items)} → v{version}")
+        ids = [i["id"] for i in items]
+        earlier = [i["id"] for i in store.items() if i["id"] not in ids and (i.get("resolution") or {}).get("version")
+                   == version and i["resolution"].get("by") != "reader"]
+        print(f"resolved {', '.join(ids)} → v{version}" + (f", with {', '.join(earlier)} (one version per pass)"
+                                                          if earlier else ""))
         writinglog.resolved(report_dir, cfg, items, version)
         history.resolved(report_dir, cfg, items, version, args.note)
         return 0

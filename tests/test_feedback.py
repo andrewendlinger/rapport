@@ -84,9 +84,9 @@ def test_concurrent_adds_get_unique_ids(report):
     assert len(ids) == 40 == len(set(ids))
 
 
-def test_parallel_resolves_each_get_their_own_version(report):
-    """An agent resolves items with parallel tool calls. Bumping the version outside the
-    store's lock lost most of 40 bumps here; inside it, each resolve gets its own."""
+def test_parallel_resolves_of_one_pass_share_its_version(report):
+    """An agent resolves items with parallel tool calls: one pass, one version, and a note each.
+    Deciding outside the store's lock would let several of them raise it."""
     d, cfg, blocks, para = setup(report)
     s = Store(d)
     ids = [s.add({"target": {"kind": "report"}, "actions": [], "comment": f"c{i}"})["id"] for i in range(40)]
@@ -94,9 +94,36 @@ def test_parallel_resolves_each_get_their_own_version(report):
     [t.start() for t in threads]
     [t.join() for t in threads]
     state = read_state(d)
-    assert state["version"] == 41
-    assert sorted(h["note"] for h in state["history"]) == sorted(f"fixed {i}" for i in ids)
-    assert sorted(i["resolution"]["version"] for i in s.items()) == list(range(2, 42))
+    assert state["version"] == 2
+    assert sorted((h["version"], h["note"]) for h in state["history"]) == sorted((2, f"fixed {i}") for i in ids)
+    assert {i["resolution"]["version"] for i in s.items()} == {2}
+
+
+def test_a_version_is_one_pass_of_the_agent(report):
+    """The first resolve after anything the reader did raises the version; the rest of the
+    pass share it. The agent's own replies don't end a pass."""
+    d, cfg, blocks, para = setup(report)
+    s = Store(d)
+
+    def item(comment="c"):
+        return s.add(make_item({"target": {"kind": "report"}, "comment": comment}, cfg, blocks, 1))["id"]
+
+    a, b, c, d1, d2, e, f, g, h, q = (item() for _ in range(10))
+    assert [s.resolve([a], "one")[1], s.resolve([b], "two")[1]] == [2, 2]       # no pass yet (an old store): new
+    s.reply(c, "agent", "Which one?")
+    s.reply(q, "agent", "Shall I?")
+    assert s.resolve([c], "three")[1] == 2                                      # an agent reply is no reader activity
+    reader_actions = [lambda: item(), lambda: s.update(d1, {"comment": "really"}), lambda: s.delete(d2),
+                      lambda: s.reply(s.reply(e, "agent", "Sure?")["id"], "reader", "Yes."),
+                      lambda: s.close(q),
+                      lambda: s.reopen([a])]
+    versions = []
+    for act, target in zip(reader_actions, [f, d1, g, e, h, a]):
+        act()
+        versions.append(s.resolve([target], "fixed")[1])
+    assert versions == [3, 4, 5, 6, 7, 8]
+    notes = [(h["version"], h["note"]) for h in read_state(d)["history"]]
+    assert notes[:3] == [(2, "one"), (2, "two"), (2, "three")] and notes[3:] == [(v, "fixed") for v in range(3, 9)]
 
 
 def test_quotes_with_code_and_emphasis_marks_are_found():
