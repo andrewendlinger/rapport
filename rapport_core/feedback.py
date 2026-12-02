@@ -196,8 +196,12 @@ def new_pass(data: dict) -> None:
 
 
 def _same_target(a: dict, b: dict) -> bool:
-    return (a.get("kind"), a.get("blocks"), collapse_ws(a.get("quote", ""))) == \
-        (b.get("kind"), b.get("blocks"), collapse_ws(b.get("quote", "")))
+    """The same selection made twice (a double click). The context counts: two "the" in
+    one sentence are two passages, each of which the reader may flag."""
+    def key(t):
+        return (t.get("kind"), t.get("blocks"),
+                *(collapse_ws(t.get(f, "")) for f in ("quote", "prefix", "suffix")))
+    return key(a) == key(b)
 
 
 def _num(item_id) -> int:
@@ -477,15 +481,18 @@ def describe(items: list[dict], cfg, source: str) -> list[dict]:
                 todo.append(instr)
             if conf.get("learn", "none") in LEARN_TEXT:
                 learn.append(conf["learn"])
-        quote_ok = None
+        quote_ok, repeated = None, False
         if t.get("quote") and lines:
             located = "\n".join(source.split("\n")[lines[0] - 1:lines[1]])
             quote_ok = quote_in(t["quote"], located)
+            want = loose(t["quote"])
+            repeated = bool(want) and plain(located).lower().count(want) > 1
         if learn and writinglog.enabled(cfg):
             learn = ["logged"]
         out.append({**item, "labels": labels or ["Comment"], "instructions": todo, "learn": learn,
                     "reply": reply, "unconfigured": gone, "thread": item.get("thread") or [],
-                    "located": {"lines": lines, "status": status, "quote_found": quote_ok}})
+                    "located": {"lines": lines, "status": status, "quote_found": quote_ok,
+                                "quote_repeated": repeated}})
     return out
 
 
@@ -548,6 +555,11 @@ def format_items(described: list[dict], source_name: str, source: str, version, 
         if t.get("quote"):
             q = collapse_ws(t["quote"])
             out.append(f"  quote: \"{q[:240]}{'…' if len(q) > 240 else ''}\"")
+            if loc.get("quote_repeated") and (t.get("prefix") or t.get("suffix")):
+                # the words occur more than once there: say which, by the text around them
+                pre = re.sub(r"\s+", " ", t.get("prefix", ""))[-32:]      # edge spaces kept: "so ⟦the⟧ fix"
+                suf = re.sub(r"\s+", " ", t.get("suffix", ""))[:32]
+                out.append(f"  which: \"…{pre}⟦{q[:240]}⟧{suf}…\" (the words occur more than once there)")
             if loc.get("quote_found") is False and loc["status"] != "stale":
                 out.append("  note: the quoted words are no longer in that passage (already edited?)")
         if loc["lines"] and loc["status"] != "stale" and d.get("status") == "open":
