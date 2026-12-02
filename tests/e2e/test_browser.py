@@ -979,7 +979,8 @@ def hub_world(report, home, reports):
 def test_reports_hub_opens_an_unserved_report_read_only_and_serve_takes_over_its_tab(report, isolated_home, page):
     """A click on an unserved report's title or picture opens its last build in the report's own tab,
     through the hub, without a server and without reach into the hub; Serve then turns that tab into the
-    served page; modifier-clicks keep the browser's own behaviour."""
+    served page, and after Stop a click shows the static copy in it again; modifier-clicks keep the browser's
+    own behaviour."""
     from rapport_core.serve import running, stop
     hub, dirs = hub_world(report, isolated_home, {"one": ('title = "Belt run"', None), "two": ('title = "Disk usage"', None)})
     one = dirs["one"]
@@ -1027,6 +1028,16 @@ def test_reports_hub_opens_an_unserved_report_read_only_and_serve_takes_over_its
         page.locator(".rp-reports-row.is-serving a.rp-reports-title").click()
         page.wait_for_timeout(600)
         assert len(page.context.pages) == tabs and static.evaluate("window.marker") == 1
+        # stopped: its tab still holds the old served page (the server is gone), and a click on the
+        # report, which now isn't serving, shows its static copy in that tab instead of only focusing it
+        page.locator(".rp-reports-row.is-serving").hover()
+        page.locator(".rp-reports-row.is-serving [data-act=stop]").click()
+        page.wait_for_selector(".rp-reports-row.is-serving", state="detached", timeout=10000)
+        assert running(one) is None and static.url.startswith("http://127.0.0.1:")
+        row.locator("a.rp-reports-title").click()
+        static.wait_for_url("**/api/m/reports/static?dir=*")
+        static.wait_for_selector(".rp-static-note")
+        assert len(page.context.pages) == tabs
         # a report with no copy yet says so
         two = page.locator(".rp-reports-row").filter(has_text="Disk usage")
         (dirs["two"] / "report.html").unlink()

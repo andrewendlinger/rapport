@@ -69,8 +69,10 @@ Rapport.module("reports", {
     // A tab shows either the report's served page or its static copy (the server hands that out
     // in a sandbox, so this page can't look inside it, nor read its address). So the page notes
     // what it put in each tab (VIEWS, kept across the reloads that follow a rebuild). A static
-    // copy is only read, so a later click or Serve may replace it; a served page may hold a
-    // comment being typed, so it is only brought to the front.
+    // copy is only read, so a later click or Serve may replace it. A served page is replaced only
+    // by the static copy of a report that has stopped serving (its server is gone, the tab shows
+    // the last page): a click on that report must show it. Otherwise it is only brought to the
+    // front, as it may hold a comment being typed, and reconnects by itself when its server is back.
     function tabName(dir) {
       var h = 5381;
       for (var i = 0; i < dir.length; i++) h = ((h << 5) + h + dir.charCodeAt(i)) | 0;
@@ -82,15 +84,18 @@ Rapport.module("reports", {
       views[dir] = kind;
       save(VIEWS, JSON.stringify(views));
     }
-    function reportTab(row) {      // {tab, fresh, dir}: fresh is a blank tab still to be pointed at the report
+    function reportTab(row, wanted) {      // wanted: "served" or "static"
+      // → {tab, fresh, dir, replace}: fresh is a blank tab still to be pointed at the report
       var dir = row.getAttribute("data-dir") || "";
       var tab = window.open("", tabName(dir));
       if (!tab) return null;       // a popup blocker: the caller falls back
       var fresh;
       try { fresh = tab.location.href === "about:blank"; } catch (e) { fresh = false; }   // another origin: the report
       if (!fresh) tab.focus();
-      // the tab this page may point somewhere else: a blank one, or one holding a static copy
-      return { tab: tab, fresh: fresh, dir: dir, replace: fresh || views[dir] === "static" };
+      // the tab this page may point somewhere else: a blank one, a static copy, or the dead served page
+      // of a report that isn't serving now, when it is the static copy that is wanted
+      return { tab: tab, fresh: fresh, dir: dir,
+               replace: fresh || views[dir] === "static" || (wanted === "static" && views[dir] === "served") };
     }
 
     function act(btn) {
@@ -99,7 +104,7 @@ Rapport.module("reports", {
       if (what === "star") return star(btn, row);
       // in the click itself: later it'd be a blocked popup. An open tab of a stopped report
       // reconnects by itself once the server is back on its port.
-      var open = what === "serve" && row ? reportTab(row) : null;
+      var open = what === "serve" && row ? reportTab(row, "served") : null;
       var tab = open && open.replace ? open.tab : null;
       btn.disabled = true;
       pending++;
@@ -164,18 +169,20 @@ Rapport.module("reports", {
       });
     }
 
-    // A title or picture: the report's tab, if open (a served page is only brought forward, a static
-    // copy is refreshed), else a new one. Modifier clicks and middle clicks keep the browser's own.
+    // A title or picture: the report's tab, if open, else a new one. A report that is serving has its
+    // served page brought forward; one that isn't gets its static copy, in that tab. Modifier clicks and
+    // middle clicks keep the browser's own.
     el.addEventListener("click", function (ev) {
       var link = ev.target.closest("a.rp-reports-title, a.rp-reports-thumb");
       if (!link || !el.contains(link) || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
       var row = link.closest(".rp-reports-row");
-      var open = reportTab(row);
+      var wanted = row.classList.contains("is-serving") ? "served" : "static";
+      var open = reportTab(row, wanted);
       if (!open) return;           // blocked: the link opens a new tab as before
       ev.preventDefault();
       if (open.replace) {
         open.tab.location.href = link.href;
-        setView(open.dir, row.classList.contains("is-serving") ? "served" : "static");
+        setView(open.dir, wanted);
       }
     });
 

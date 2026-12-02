@@ -22,7 +22,7 @@
 .rp-reports-group-count{font-weight:400;color:var(--rp-ink-faint)}
 .rp-reports-group[data-pinned]>summary{cursor:default}     /* Starred stays open: a star is for keeping it in view */
 .rp-reports-group[data-pinned]>summary::before{width:.95em;height:.95em;margin:0 .3em 0 0;border:0;transform:none;
-  background:var(--rp-warn);-webkit-mask:url(assets/star-fill.svg) center/contain no-repeat;mask:url(assets/star-fill.svg) center/contain no-repeat}
+  background:var(--rp-reports-star);-webkit-mask:url(assets/star-fill.svg) center/contain no-repeat;mask:url(assets/star-fill.svg) center/contain no-repeat}
 .rp-reports-group[hidden]{display:none}
 
 .rp-reports-list{list-style:none;margin:0;padding:0}
@@ -86,9 +86,9 @@ a.rp-reports-label.is-confluence:hover{text-decoration:underline}
   background:color-mix(in srgb,var(--rp-accent) 82%,var(--rp-ink));color:var(--rp-surface)}
 .rp-reports-btn.is-stop:hover{border-color:var(--rp-danger);color:var(--rp-danger)}
 .rp-reports-btn.is-stop:focus-visible{outline-color:var(--rp-danger)}
-.rp-reports-star[aria-pressed="true"]{color:var(--rp-warn);border-color:color-mix(in srgb,var(--rp-warn) 45%,var(--rp-line))}
-.rp-reports-star:hover{border-color:var(--rp-warn);color:var(--rp-warn)}
-.rp-reports-star:focus-visible{outline-color:var(--rp-warn)}
+.rp-reports-star[aria-pressed="true"]{color:var(--rp-reports-star);border-color:color-mix(in srgb,var(--rp-reports-star) 45%,var(--rp-line))}
+.rp-reports-star:hover{border-color:var(--rp-reports-star);color:var(--rp-reports-star)}
+.rp-reports-star:focus-visible{outline-color:var(--rp-reports-star)}
 
 /* the glyphs are the module's assets/*.svg, drawn as a mask in the button's text colour */
 .rp-reports-icon{flex:none;display:block;width:1em;height:1em;background:currentColor;
@@ -151,6 +151,9 @@ a.rp-reports-label.is-confluence:hover{text-decoration:underline}
 
 /* serving: a light green edge that pulses (steady when the reader asks for less motion) */
 .rp-reports{--rp-reports-live:oklch(.74 .19 147)}      /* a clear "on" green (like macOS's), the same in every theme */
+/* the star's amber, the same in every theme: at least 3:1 on the surfaces and page grounds of atlassian and
+   orbem, light and dark (3.3 to 4.7), which a theme's own warn colour doesn't give */
+.rp-reports{--rp-reports-star:oklch(.62 .14 72)}
 @keyframes rp-reports-pulse{
   0%{box-shadow:0 0 0 2px var(--rp-reports-live),0 0 0 2px color-mix(in srgb,var(--rp-reports-live) 70%,transparent)}
   70%{box-shadow:0 0 0 2px var(--rp-reports-live),0 0 0 10px color-mix(in srgb,var(--rp-reports-live) 0%,transparent)}
