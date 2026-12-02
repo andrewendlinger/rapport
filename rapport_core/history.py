@@ -28,6 +28,7 @@ they warn once and the command carries on.
 from __future__ import annotations
 
 import functools
+import json
 import os
 import re
 import shutil
@@ -137,7 +138,6 @@ def settings(report_dir: Path, cfg=None) -> Settings:
 # ── what is tracked ─────────────────────────────────────────────────────────── #
 def build_files(work: Path) -> list[str]:
     """The files the last written build read inside the report folder (blocks.json "files")."""
-    import json
     try:
         files = json.loads((state_dir(work) / BLOCKS_FILE).read_text(encoding="utf-8")).get("files")
     except (OSError, ValueError, AttributeError):
@@ -559,7 +559,6 @@ def _when(date: str) -> str:
 
 
 def _list(repo: Repo, n: int, as_json: bool) -> int:
-    import json
     entries = repo.log(n=max(0, n or 0))
     total = repo.count()
     if as_json:

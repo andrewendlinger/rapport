@@ -39,11 +39,13 @@ For "apply the feedback", "I left comments", "revise": start here, skip the step
    - `do:` is the user's instruction for the action they chose. A comment-only item has no `do:`: the comment is the request.
    - `whole report` items have no lines. `[whole image]` (table, code…) is about that block. `title block (front matter)` is the `+++` block.
 2. **Edit only what the items ask.** After a round the page puts a margin bar on every block changed since it began, and hovering shows the reader your note. A drive-by rewrite is a bar nobody can explain. If an edit needs a matching change elsewhere (summary, cross-reference, a number), make it and say so in the note.
-3. **Resolve each item you addressed:** `rapport feedback resolve FB-1 --note "<what you changed>" -C <dir>`. Write the note for the reader, specific ("Cut to two sentences; kept the p99 figure"). One call per item; several ids only when one change covers them, and all must be open or the call fails. Leave an item you didn't act on open, and say why.
+3. **Resolve each item you addressed, right after its edit** (so its history snapshot holds that change): `rapport feedback resolve FB-1 --note "<what you changed>" -C <dir>`. Write the note for the reader, specific ("Cut to two sentences; kept the p99 figure"). One call per item; several ids only when one change covers them, and all must be open or the call fails. Leave an item you didn't act on open, and say why.
 4. **`learn:` lines** ask you to propose one short, general writing rule. Show the user the exact rule and where it would apply (`--scope user`: all their reports; `project`: beside the nearest `rapport.toml`, else the git root, else the report folder), and ask. Only on a yes, run the `writing add` command with `--approved -C <dir>`; `--avoid` is for a banned phrase. With the writing log on, the line says the item is kept for the next digest instead: propose only if the comment itself states a general rule.
 5. Tell the user briefly what changed, and the new version. Run `rapport serve --detach -C <dir>` and give the URL: the server may have stopped while the reader was away.
 
 Feedback given in chat gets the same treatment. To record it: `rapport feedback add "<comment>" --quote "<exact text>" [--action verbose]`, or `--block <id>` for an image, table or code block (ids: the `blocks` keys in `.rapport/blocks.json`, written by `build` and `serve`). With neither it's about the whole report.
+
+**History.** `rapport history` lists the report's snapshots (each round, resolve, edit); `history show <rev>` and `history diff <rev>` show a change, and `vN` names the one that made version N. Use it when a comment refers to an earlier state ("bring the table back") or to see why something changed. Run `history restore <rev>` only when the user asks.
 
 ## Finding earlier reports
 

@@ -13,6 +13,8 @@ With rapport, you review the report like a document instead. Select a sentence, 
 
 The finished report is a single HTML file. It opens anywhere, works offline, and is easy to send around.
 
+Each report keeps its own history: a snapshot when you start a round of comments and one for every comment your agent resolves. Ask it what changed and why, or to bring back an earlier version. [How it's kept](references/state.md#history)
+
 ## Get started
 
 You need macOS or Linux and [uv](https://docs.astral.sh/uv/) (`brew install uv`).

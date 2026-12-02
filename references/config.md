@@ -245,6 +245,13 @@ log = true
 log_redact = ["Acme", "/Project [A-Z]+/"]   # blanked in the log; emails and URLs always are
 ```
 
+Keep no history (the snapshots in `.rapport/history/` behind `rapport history`; see [state.md](state.md#history)):
+
+```toml
+[history]
+enabled = false
+```
+
 Serving:
 
 ```toml
