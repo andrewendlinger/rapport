@@ -5,7 +5,7 @@ Rapport.module("reports", {
     var count = el.querySelector(".rp-reports-count");
     var rows = el.querySelectorAll(".rp-reports-row");
     var groups = el.querySelectorAll(".rp-reports-group");
-    var FILTER = "rp-reports-filter", OPEN = "rp-reports-open";
+    var FILTER = "rp-reports-filter", OPEN = "rp-reports-open", VIEWS = "rp-reports-views", STARS = "rp-reports-stars";
     var pending = 0, filtering = false;
 
     function load(key) {
@@ -22,7 +22,8 @@ Rapport.module("reports", {
       for (var i = 0; i < groups.length; i++) {
         var id = groups[i].getAttribute("data-group");
         groups[i].hidden = false;
-        groups[i].open = id in opened ? opened[id] : groups[i].getAttribute("data-open") === "1";
+        groups[i].open = groups[i].hasAttribute("data-pinned") ||
+          (id in opened ? opened[id] : groups[i].getAttribute("data-open") === "1");
       }
     }
 
@@ -64,49 +65,118 @@ Rapport.module("reports", {
     // without reloading it, or a new blank one. The tab must keep its opener, or the browser
     // won't find it by name; it is a local rapport page, and an opener lets it navigate this
     // page, not read it.
+    //
+    // A tab shows either the report's served page or its static copy (the server hands that out
+    // in a sandbox, so this page can't look inside it, nor read its address). So the page notes
+    // what it put in each tab (VIEWS, kept across the reloads that follow a rebuild). A static
+    // copy is only read, so a later click or Serve may replace it; a served page may hold a
+    // comment being typed, so it is only brought to the front.
     function tabName(dir) {
       var h = 5381;
       for (var i = 0; i < dir.length; i++) h = ((h << 5) + h + dir.charCodeAt(i)) | 0;
       return "rapport-" + (h >>> 0).toString(36);
     }
-    function reportTab(row) {      // {tab, fresh}: fresh is a blank tab still to be pointed at the report
-      var tab = window.open("", tabName(row.getAttribute("data-dir") || ""));
+    var views = {};
+    try { views = JSON.parse(load(VIEWS) || "{}") || {}; } catch (e) { views = {}; }
+    function setView(dir, kind) {
+      views[dir] = kind;
+      save(VIEWS, JSON.stringify(views));
+    }
+    function reportTab(row) {      // {tab, fresh, dir}: fresh is a blank tab still to be pointed at the report
+      var dir = row.getAttribute("data-dir") || "";
+      var tab = window.open("", tabName(dir));
       if (!tab) return null;       // a popup blocker: the caller falls back
       var fresh;
       try { fresh = tab.location.href === "about:blank"; } catch (e) { fresh = false; }   // another origin: the report
       if (!fresh) tab.focus();
-      return { tab: tab, fresh: fresh };
+      // the tab this page may point somewhere else: a blank one, or one holding a static copy
+      return { tab: tab, fresh: fresh, dir: dir, replace: fresh || views[dir] === "static" };
     }
 
     function act(btn) {
       var what = btn.getAttribute("data-act");
       var row = btn.closest(".rp-reports-row");
+      if (what === "star") return star(btn, row);
       // in the click itself: later it'd be a blocked popup. An open tab of a stopped report
       // reconnects by itself once the server is back on its port.
       var open = what === "serve" && row ? reportTab(row) : null;
-      var tab = open && open.fresh ? open.tab : null;
+      var tab = open && open.replace ? open.tab : null;
       btn.disabled = true;
       pending++;
       Rapport.api("reports", "/" + what, { body: row ? { dir: row.getAttribute("data-dir") } : {} }).then(function (res) {
         pending--;
         btn.disabled = false;
-        if (tab && res.url) tab.location.href = res.url;
-        else if (tab) tab.close();
+        if (tab && res.url) {
+          tab.location.href = res.url;
+          setView(open.dir, "served");
+        } else if (tab && open.fresh) {
+          tab.close();
+        }
       }, function (err) {
         pending--;
         btn.disabled = false;
-        if (tab) tab.close();
+        if (tab && open.fresh) tab.close();      // a static copy stays: it is still the report
         if (row) fail(row, err); else window.alert(err.message);
       });
     }
 
-    el.addEventListener("click", function (ev) {     // a serving report's title or picture: its tab, if open
+    // Stars: the button changes at once, the request follows, and the rebuild it causes moves the
+    // card into (or out of) the Starred group. A change that has been sent but isn't in the page
+    // yet is kept (STARS), so a reload from a build that began earlier doesn't show the old state.
+    var marks = {};
+    try { marks = JSON.parse(load(STARS) || "{}") || {}; } catch (e) { marks = {}; }
+    function showStar(row, on) {
+      var btn = row.querySelector(".rp-reports-star");
+      row.classList.toggle("is-starred", on);
+      if (!btn) return;
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+      btn.title = on ? "Remove the star" : "Star: keep it at the top";
+    }
+    function settleStars() {
+      var now = Date.now(), i, dir;
+      for (dir in marks) if (now - marks[dir].at > 15000) delete marks[dir];
+      for (i = 0; i < rows.length; i++) {
+        dir = rows[i].getAttribute("data-dir");
+        if (!(dir in marks)) continue;
+        if (rows[i].classList.contains("is-starred") === marks[dir].on) delete marks[dir];
+        else showStar(rows[i], marks[dir].on);
+      }
+      save(STARS, JSON.stringify(marks));
+    }
+    function star(btn, row) {
+      if (!row || btn.hasAttribute("data-busy")) return;
+      var dir = row.getAttribute("data-dir"), on = btn.getAttribute("aria-pressed") !== "true";
+      btn.setAttribute("data-busy", "");
+      pending++;
+      showStar(row, on);
+      marks[dir] = { on: on, at: Date.now() };
+      save(STARS, JSON.stringify(marks));
+      Rapport.api("reports", "/star", { body: { dir: dir, starred: on } }).then(function () {
+        pending--;
+        btn.removeAttribute("data-busy");
+      }, function (err) {
+        pending--;
+        btn.removeAttribute("data-busy");
+        delete marks[dir];
+        save(STARS, JSON.stringify(marks));
+        showStar(row, !on);
+        fail(row, err);
+      });
+    }
+
+    // A title or picture: the report's tab, if open (a served page is only brought forward, a static
+    // copy is refreshed), else a new one. Modifier clicks and middle clicks keep the browser's own.
+    el.addEventListener("click", function (ev) {
       var link = ev.target.closest("a.rp-reports-title, a.rp-reports-thumb");
       if (!link || !el.contains(link) || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
-      var open = reportTab(link.closest(".rp-reports-row"));
+      var row = link.closest(".rp-reports-row");
+      var open = reportTab(row);
       if (!open) return;           // blocked: the link opens a new tab as before
       ev.preventDefault();
-      if (open.fresh) open.tab.location.href = link.href;
+      if (open.replace) {
+        open.tab.location.href = link.href;
+        setView(open.dir, row.classList.contains("is-serving") ? "served" : "static");
+      }
     });
 
     // the hub's "how to keep it" hint: in a browser tab only (an installed app window has done it), until dismissed
@@ -159,6 +229,7 @@ Rapport.module("reports", {
       var summary = ev.target.closest(".rp-reports-group > summary");
       if (!summary || filtering) return;
       var group = summary.parentNode;
+      if (group.hasAttribute("data-pinned")) { ev.preventDefault(); return; }
       opened[group.getAttribute("data-group")] = !group.open;      // the click toggles it right after
       save(OPEN, JSON.stringify(opened));
     });
@@ -172,6 +243,7 @@ Rapport.module("reports", {
       }
       if (served) act(t);
     });
+    settleStars();
     apply();
     fill();
   }

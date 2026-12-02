@@ -1,6 +1,8 @@
 """The rows come from rapport_core.reports, the same as `rapport list`, grouped by when each
-report was last active. A served page watches every listed report's source and state, so it
-rebuilds (and reloads) when one is edited, served, stopped, commented on or published.
+report was last active; the starred ones form a group of their own above them all. A title or
+picture links to the served report, or, for one that isn't serving, to its last build through the
+page's own `/static` route (server.py). A served page watches every listed report's source and
+state, so it rebuilds (and reloads) when one is edited, served, stopped, commented on or published.
 
 Thumbnails, in order: the figure the report's `thumbnail` front matter names (an image file, or
 text from the figure's source line), the first figure in its report.html (every image there is
@@ -14,6 +16,7 @@ import hashlib
 import json
 import re
 import tempfile
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
@@ -22,6 +25,7 @@ from rapport_core import reports
 from rapport_core.config import split_front_matter
 from rapport_core.util import BLOCKS_FILE, RapportError, deep_get, state_dir
 
+STATIC_ROUTE = "/api/m/reports/static"     # server.py: the last build of a report, read-only
 # (id, label, newer than this many days, open at first)
 GROUPS = [("today", "Today", 1, True), ("week", "This week", 7, True), ("month", "This month", 31, False),
           ("older", "Older", None, False)]
@@ -239,6 +243,18 @@ def initials(project: str) -> str:
     return "".join(w[0] for w in words[:2]).upper() or "?"
 
 
+def link_of(ctx, r) -> str:
+    """Where a click on the report goes: its server while it runs, else the last build, which the
+    page's route hands out (a browser won't open a file: link from an http page). A static copy of
+    this page isn't served, so there the file itself ("" if the report has no build)."""
+    if r["serving"]:
+        return r["serving"]
+    if ctx.served:
+        return f"{STATIC_ROUTE}?dir={urllib.parse.quote(r['dir'], safe='')}"
+    built = Path(r["dir"]) / reports.OUTPUT
+    return built.as_uri() if built.is_file() else ""
+
+
 def rows(ctx, watch=True, thumbs=True):
     cfg = ctx.config
     mod = ctx.module("reports")
@@ -248,6 +264,7 @@ def rows(ctx, watch=True, thumbs=True):
     now = datetime.now()
     found = reports.collect(roots, exclude + [str(ctx.report_dir)], deep_get(cfg, "confluence.site", "") or "",
                             cache=True)
+    reports.apply_stars(found, reports.stars(ctx.report_dir))
     thumbs = thumbs and mod.get("thumbnails", True)
     with ThreadPoolExecutor(WORKERS) as pool:       # shrinking takes a moment per figure, the first time
         pics = list(pool.map(lambda r: thumbnail(ctx, r), found)) if thumbs else [("", "")] * len(found)
@@ -256,6 +273,7 @@ def rows(ctx, watch=True, thumbs=True):
         r["outline"] = outline(reports.source_of(Path(r["dir"])), r["title"]) if thumbs and not pic else []
         if note:
             ctx.warn(f"{r['where']}: {note}; showing another picture")
+        r["link"] = link_of(ctx, r)
         r["when"] = _when(r["active"], now)
         r["status_shown"] = "" if r["status"].lower() in quiet else r["status"]
         r["info"] = " · ".join(x for x in (
@@ -270,9 +288,13 @@ def rows(ctx, watch=True, thumbs=True):
 
 
 def groups(found, cards=()):
-    """Serving first, then by last activity. Each group: id, label, rows, open, cards."""
+    """Starred first (always open, always cards), then serving, then by last activity. Each group:
+    id, label, rows, open, cards, pinned (can't be closed)."""
     now = datetime.now()
-    out = [{"id": "serving", "label": "Serving", "rows": [r for r in found if r["serving"]], "open": True}]
+    starred = [r for r in found if r.get("starred")]
+    found = [r for r in found if not r.get("starred")]
+    out = [{"id": "starred", "label": "Starred", "rows": starred, "open": True, "pinned": True},
+           {"id": "serving", "label": "Serving", "rows": [r for r in found if r["serving"]], "open": True}]
     rest = [r for r in found if not r["serving"]]
     newer = 0
     for gid, label, days, is_open in GROUPS:
@@ -281,7 +303,7 @@ def groups(found, cards=()):
         newer = days or newer
     out = [g for g in out if g["rows"]]
     for g in out:
-        g["cards"] = g["id"] in cards
+        g["cards"] = g.get("pinned", False) or g["id"] in cards
     if len(out) == 1:
         out[0]["open"] = True
     return out

@@ -3,9 +3,11 @@ and the `reports` module (modules/block/reports), which shows them on a page.
 
 A report is a folder holding `.rapport/` (made by its first build or serve). What is
 shown comes from files rapport already keeps: the front matter of report.md (title,
-subtitle, date, status, tags), state.json (version), feedback.json (open items),
+subtitle, date, status, tags), state.json (version), feedback.json (open items and replies),
 server.json (last serve, URL) and confluence/page.json (the recorded page). Nothing is
-written, so listing is safe while the reports are being served or edited.
+written, so listing is safe while the reports are being served or edited. The one thing the
+hub keeps of its own is its stars: a report's own files never hold them (that would dirty a
+work repo), the hub page's module state does (`stars`).
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import config as config_mod
+from .store import module_store
 from .util import STATE_DIR, RapportError, read_state, state_dir
 
 SOURCE = "report.md"
@@ -170,6 +173,10 @@ def confluence_url(site: str, page_id) -> str:
     return f"{site.rstrip('/')}/pages/viewpage.action?pageId={page_id}"
 
 
+def _count(items, status: str) -> int:
+    return sum(1 for i in items if isinstance(i, dict) and i.get("status") == status) if isinstance(items, list) else 0
+
+
 def info(report_dir: Path, site: str = "", live: bool = True) -> dict:
     """What `rapport list --json` prints for one report. live: ask a server that
     server.json says runs whether it really answers (a stale pid lies)."""
@@ -186,8 +193,6 @@ def info(report_dir: Path, site: str = "", live: bool = True) -> dict:
     server = _json(state / "server.json")
     serving = (running(report_dir) or {}).get("url") if live and server.get("pid") else None
     feedback = _json(state / "feedback.json").get("items")
-    open_items = sum(1 for i in feedback if isinstance(i, dict) and i.get("status") == "open") \
-        if isinstance(feedback, list) else 0
     page = _json(state / "confluence" / "page.json")
 
     edited = _mtime(source)
@@ -209,7 +214,9 @@ def info(report_dir: Path, site: str = "", live: bool = True) -> dict:
         "tags": tags,
         "thumbnail": str(pick("thumbnail") or ""),
         "version": read_state(report_dir).get("version", 1),
-        "open_feedback": open_items,
+        "open_feedback": _count(feedback, "open"),          # the agent's turn
+        "waiting_feedback": _count(feedback, "waiting"),    # the agent replied: the reader's turn
+        "starred": False,
         "edited": _stamp(edited),
         "served": started or None,
         "serving": serving,
@@ -223,6 +230,28 @@ def info(report_dir: Path, site: str = "", live: bool = True) -> dict:
     if error:
         out["error"] = error
     return out
+
+
+# ── stars ──────────────────────────────────────────────────────────────────── #
+STARS_KEY = "starred"       # in the reports module's state: {report folder: when it was starred}
+
+
+def stars(page_dir: Path) -> dict[str, str]:
+    """The starred report folders of the page that lists them (the hub: `hub_dir`), each with the
+    time it was starred. A folder that is gone is ignored; the page's next write drops it."""
+    try:
+        raw = module_store(Path(page_dir), "reports", readonly=True).read().get(STARS_KEY)
+    except RapportError:        # a state file that won't parse: no stars, not a broken page
+        return {}
+    return {str(k): str(v) for k, v in raw.items() if Path(k).is_dir()} if isinstance(raw, dict) else {}
+
+
+def apply_stars(rows: list[dict], starred) -> list[dict]:
+    """Mark each row (`starred`) and put the starred ones first, otherwise in the order they have."""
+    for r in rows:
+        r["starred"] = r["dir"] in starred
+    rows.sort(key=lambda r: not r["starred"])
+    return rows
 
 
 _RECENT: dict = {}          # (roots, exclude, site, live) → (time, rows, stamps): a page renders twice per build
@@ -293,13 +322,20 @@ def _ago(iso: str | None, now: datetime) -> str:
     return f"{days} d ago" if days < 14 else then.strftime("%Y-%m-%d")
 
 
+def reply_label(n: int) -> str:
+    """The agent has answered n comments and the reader's turn is next: "1 reply", "2 replies"."""
+    return f"{n} reply" if n == 1 else f"{n} replies"
+
+
 def flags(row: dict) -> list[str]:
-    """The labels a row gets besides its tags: status, serving, open feedback, Confluence."""
+    """The labels a row gets besides its tags: status, serving, open feedback, replies, Confluence."""
     out = [row["status"]] if row["status"] else []
     if row["serving"]:
         out.append("serving")
     if row["open_feedback"]:
         out.append(f"{row['open_feedback']} open")
+    if row["waiting_feedback"]:
+        out.append(reply_label(row["waiting_feedback"]))
     if row["confluence"]:
         out.append(f"Confluence v{row['confluence']['version']}" if row["confluence"].get("version")
                    else "Confluence")
@@ -311,9 +347,10 @@ def list_text(rows: list[dict], now: datetime | None = None) -> str:
     lines = []
     for r in rows:
         labels = " ".join(f"[{x}]" for x in flags(r) + [f"#{t}" for t in r["tags"]])
-        lines.append(f"{_ago(r['active'], now):<12} {r['title']}  ({r['project']}, v{r['version']})"
+        mark = "★ " if r.get("starred") else "  "
+        lines.append(f"{_ago(r['active'], now):<12} {mark}{r['title']}  ({r['project']}, v{r['version']})"
                      + (f"  {labels}" if labels else ""))
-        lines.append(f"{'':<12} {r['where']}" + (f"  → {r['serving']}" if r["serving"] else ""))
+        lines.append(f"{'':<15}{r['where']}" + (f"  → {r['serving']}" if r["serving"] else ""))
     return "\n".join(lines)
 
 
@@ -323,7 +360,8 @@ def list_cmd(cfg, roots: list[str], as_json: bool) -> int:
         raise RapportError("no folders to search: give them (`rapport list ~/work`) or set "
                            "[hub] roots in your user config (`rapport config paths` shows where)")
     missing = [str(r) for r in chosen if not r.is_dir()]
-    rows = collect(chosen, excludes_of(cfg) + [hub_dir(cfg)], cfg.get("confluence.site", ""))
+    rows = apply_stars(collect(chosen, excludes_of(cfg) + [hub_dir(cfg)], cfg.get("confluence.site", "")),
+                       stars(hub_dir(cfg)))
     if as_json:
         print(json.dumps(rows, indent=2, ensure_ascii=False))
         return 0

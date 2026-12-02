@@ -954,3 +954,159 @@ def test_hub_says_how_to_keep_it_in_a_tab_not_in_its_app(report, isolated_home, 
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def hub_world(report, home, reports):
+    """A hub page over built reports: {name: front matter [, feedback items]} → (hub dir, {name: dir})."""
+    import json
+    dirs = {}
+    for name, (front, items) in reports.items():
+        d = home / "work" / "proj" / "reports" / name
+        d.mkdir(parents=True)
+        (d / "report.md").write_text(f"+++\n{front}\n+++\n\n## Part\n\nText of {name}.\n", encoding="utf-8")
+        assert build(d).ok
+        if items:
+            (d / ".rapport" / "feedback.json").write_text(json.dumps({"items": items}), encoding="utf-8")
+        dirs[name] = d
+    (home / ".config" / "rapport").mkdir(parents=True, exist_ok=True)
+    (home / ".config" / "rapport" / "config.toml").write_text(
+        '[hub]\nroots = ["~/work"]\ndir = "~/proj/reports/hub"\n\n[serve]\nport = 0\n', encoding="utf-8")
+    hub = report("+++\n[modules.feedback]\nenabled = false\n[modules.reports]\nenabled = true\n+++\n"
+                 "::: reports\n:::\n", name="hub")
+    return hub, dirs
+
+
+def test_reports_hub_opens_an_unserved_report_read_only_and_serve_takes_over_its_tab(report, isolated_home, page):
+    """A click on an unserved report's title or picture opens its last build in the report's own tab,
+    through the hub, without a server and without reach into the hub; Serve then turns that tab into the
+    served page; modifier-clicks keep the browser's own behaviour."""
+    from rapport_core.serve import running, stop
+    hub, dirs = hub_world(report, isolated_home, {"one": ('title = "Belt run"', None), "two": ('title = "Disk usage"', None)})
+    one = dirs["one"]
+    httpd, app, url, cfg = make_server(hub, port=0, pinned=True)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    threading.Thread(target=app.watch, args=(0.1,), daemon=True).start()
+    try:
+        page.goto(url)
+        row = page.locator(".rp-reports-row").filter(has_text="Belt run")
+        assert row.locator("a.rp-reports-title").get_attribute("href").startswith("/api/m/reports/static?dir=")
+        with page.context.expect_page() as tab:
+            row.locator("a.rp-reports-title").click()
+        static = tab.value
+        static.wait_for_url("**/api/m/reports/static?dir=*")
+        static.wait_for_selector(".rp-static-note")
+        assert running(one) is None                                     # nothing was started
+        assert "Read-only copy" in static.inner_text(".rp-static-note") and "Serve" in static.inner_text(".rp-static-note")
+        assert "Text of one." in static.inner_text("body")
+        # a sandbox: the copy can't call the hub, and can't read its token
+        assert "blocked" in static.evaluate("fetch('/api/meta').then(r => r.status, e => 'blocked')")
+        static.locator(".rp-static-note button").click()
+        assert static.locator(".rp-static-note").count() == 0
+        # the same tab again: no second one; a click on the picture refreshes the copy in it
+        tabs = len(page.context.pages)
+        static.evaluate("window.marker = 1")
+        row.locator("a.rp-reports-thumb").click()
+        page.wait_for_selector(".rp-reports-row")
+        static.wait_for_selector(".rp-static-note")                     # reloaded: the chip is back
+        assert len(page.context.pages) == tabs and static.evaluate("window.marker") is None
+        # Ctrl/Cmd-click is the browser's own: a new tab, the named one untouched
+        with page.context.expect_page() as extra:
+            row.locator("a.rp-reports-title").click(modifiers=[MOD])
+        assert len(page.context.pages) == tabs + 1
+        extra.value.close()
+        # Serve: the static tab turns into the served page, and no tab is added
+        row.hover()
+        row.locator("[data-act=serve]").click()
+        static.wait_for_url("http://127.0.0.1:*/", timeout=30000)
+        assert running(one)["url"] == static.url and len(page.context.pages) == tabs
+        page.wait_for_selector(".rp-reports-row.is-serving", timeout=10000)
+        assert page.locator(".rp-reports-row.is-serving a.rp-reports-title").get_attribute("href") == static.url
+        # serving: its title only brings that tab forward, unreloaded
+        static.wait_for_selector(".rp-content")
+        static.evaluate("window.marker = 1")
+        page.locator(".rp-reports-row.is-serving a.rp-reports-title").click()
+        page.wait_for_timeout(600)
+        assert len(page.context.pages) == tabs and static.evaluate("window.marker") == 1
+        # a report with no copy yet says so
+        two = page.locator(".rp-reports-row").filter(has_text="Disk usage")
+        (dirs["two"] / "report.html").unlink()
+        with page.context.expect_page() as missing:
+            two.locator("a.rp-reports-title").click()
+        missing.value.wait_for_selector("text=No built copy yet")
+    finally:
+        stop(one)
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def opacity_is(loc, wanted):
+    """Wait out the buttons' fade: a hidden-until-hover button is at 0, a shown one at 1."""
+    loc.page.wait_for_function("([el, o]) => getComputedStyle(el).opacity === o", arg=[loc.element_handle(), wanted],
+                               timeout=3000)
+
+
+def test_reports_hub_stars_replies_and_buttons(report, isolated_home, page):
+    """Star at once, and the card moves to the top group on the rebuild; the Starred group stays open;
+    the buttons are reachable and visible by keyboard and calm under reduced motion; replies get a label."""
+    import json
+    items = [{"id": "FB-1", "status": "open"}, {"id": "FB-2", "status": "waiting"}, {"id": "FB-3", "status": "waiting"}]
+    hub, dirs = hub_world(report, isolated_home, {"one": ('title = "Belt run"', items), "two": ('title = "Disk usage"', None)})
+    httpd, app, url, cfg = make_server(hub, port=0, pinned=True)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    threading.Thread(target=app.watch, args=(0.1,), daemon=True).start()
+    store = hub / ".rapport" / "modules" / "reports.json"
+    try:
+        page.goto(url)
+        belt = page.locator(".rp-reports-row").filter(has_text="Belt run")
+        assert belt.locator(".rp-reports-label.is-open").inner_text() == "1 open"
+        reply = belt.locator(".rp-reports-label.is-reply")
+        assert reply.inner_text() == "2 replies" and "agent replied" in reply.get_attribute("title")
+        star = belt.locator(".rp-reports-star")
+        assert star.get_attribute("aria-pressed") == "false"
+        opacity_is(star, "0")                                                    # hidden until hover or focus
+        belt.hover()
+        opacity_is(star, "1")
+        star.click()
+        assert star.get_attribute("aria-pressed") == "true"                     # at once, before any rebuild
+        assert belt.evaluate("li => li.classList.contains('is-starred')")
+        page.wait_for_selector(".rp-reports-group.is-starred", timeout=10000)   # the rebuild moved it
+        assert page.locator(".rp-reports-group").first.get_attribute("data-group") == "starred"
+        card = page.locator(".rp-reports-group.is-starred .rp-reports-row").filter(has_text="Belt run")
+        assert card.count() == 1 and page.locator(".rp-reports-row").filter(has_text="Belt run").count() == 1
+        assert "is-card" in card.get_attribute("class") and card.locator(".rp-reports-star").get_attribute("aria-pressed") == "true"
+        page.mouse.move(0, 0)
+        opacity_is(card.locator(".rp-reports-star"), "1")                       # visible unhovered
+        opacity_is(card.locator("[data-act=reveal]"), "0")                      # the other buttons aren't
+        assert list(json.loads(store.read_text())["starred"]) == [str(dirs["one"])]
+        assert not any("starred" in p.read_text() for p in (dirs["one"] / ".rapport").rglob("*.json"))
+        # the Starred group can't be closed
+        page.locator(".rp-reports-group.is-starred > summary").click()
+        assert page.locator(".rp-reports-group.is-starred").evaluate("d => d.open")
+        # a reload (a second tab, say) shows the same
+        page.reload()
+        assert page.locator(".rp-reports-group.is-starred .rp-reports-row").count() == 1
+        # keyboard: Tab reaches Serve of a hidden-until-hover row and shows it, with a focus ring
+        page.mouse.move(0, 0)
+        two = page.locator(".rp-reports-row").filter(has_text="Disk usage")
+        two.locator("a.rp-reports-title").focus()
+        for _ in range(6):                                  # past the project and tag buttons
+            page.keyboard.press("Tab")
+            if page.evaluate("document.activeElement.dataset.act") == "serve":
+                break
+        focused = page.evaluate_handle("document.activeElement")
+        assert focused.evaluate("e => e.dataset.act") == "serve"
+        opacity_is(two.locator("[data-act=serve]"), "1")
+        assert focused.evaluate("e => getComputedStyle(e).outlineStyle") == "solid"
+        assert focused.evaluate("e => e.getBoundingClientRect().height") >= 28            # a button you can hit
+        # reduced motion: no transition on the buttons
+        page.emulate_media(reduced_motion="reduce")
+        assert focused.evaluate("e => getComputedStyle(e).transitionDuration") in ("0s", "")
+        # unstar from the card: it goes back to its own group
+        card = page.locator(".rp-reports-group.is-starred .rp-reports-row").first
+        card.hover()
+        card.locator(".rp-reports-star").click()
+        page.wait_for_selector(".rp-reports-group.is-starred", state="detached", timeout=10000)
+        assert json.loads(store.read_text())["starred"] == {}
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
