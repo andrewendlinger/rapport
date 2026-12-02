@@ -39,7 +39,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .store import StateFile, module_store
-from .util import BLOCKS_FILE, STATE_DIR, RapportError, atomic_write, collapse_ws, read_state, state_dir
+from .util import BLOCKS_FILE, STATE_DIR, RapportError, atomic_write, bump_version, collapse_ws, read_state, state_dir
 
 HISTORY_DIR = "history"
 LOCK_FILE = "history.lock"
@@ -58,6 +58,8 @@ FLAGS = ("--no-pager", "--literal-pathspecs", "-c", "core.hooksPath=/dev/null", 
          "-c", "core.untrackedCache=false", "-c", "commit.gpgSign=false", "-c", "log.showSignature=false",
          "-c", "color.ui=false", "-c", "core.quotePath=false", "-c", "core.autocrlf=false", "-c", "gc.auto=0")
 PROBED = ("filemode", "ignorecase", "precomposeunicode", "symlinks")   # what git init found out about the disk
+VERSION_RE = re.compile(r"[vV](\d+)")
+BUMPS = ("resolve", "restore")          # the kinds that make a new version
 TRAILER_RE = re.compile(r"^(Rapport-[A-Za-z-]+): ?(.*)$")
 CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
@@ -306,14 +308,14 @@ class Repo:
         return int(self.git("rev-list", "--count", "HEAD").strip() or 0) if self.exists() and self.head() else 0
 
     def resolve(self, ref: str) -> str:
-        """vN: the resolve snapshot that made version N (the newest, if there are several); for a
-        version without one (v1, or one from before the history started), the newest snapshot
-        at it. Anything else: a git rev (a hash from the list, HEAD~2…)."""
-        m = re.fullmatch(r"[vV](\d+)", ref.strip())
+        """vN: the snapshot that made version N, a resolve or a restore (the newest, if there are
+        several); for a version without one (v1, or one from before the history started), the
+        newest snapshot at it. Anything else: a git rev (a hash from the list, HEAD~2…)."""
+        m = VERSION_RE.fullmatch(ref.strip())
         if m:
             n = int(m.group(1))
             at = [e for e in self.log(stats=False) if e["version"] == n]
-            pick = next((e for e in at if e["kind"] == "resolve"), at[0] if at else None)
+            pick = next((e for e in at if e["kind"] in BUMPS), at[0] if at else None)
             if pick is None:
                 raise RapportError(f"no snapshot at v{n}; `rapport history` lists them")
             return pick["rev"]
@@ -629,11 +631,15 @@ def _restore(repo: Repo, s: Settings, ref: str) -> int:
             raise RapportError(f"restore stopped, nothing changed: {(res.stderr or res.stdout).strip()}\n"
                                "That file isn't in the history (too large, or not a source); move it away "
                                "and restore again")
-        short = target[:7]
-        label = f"{ref} ({short})" if ref.strip().lower() != short else short
+        m = VERSION_RE.fullmatch(ref.strip())
+        what = f"restored v{m.group(1)}" if m else f"restored {target[:7]}"
+        # a new version, like a resolve: the page's version matches its content, and vN stays one
+        # snapshot. Under the feedback store's lock, as Store.resolve bumps, so the two can't race
+        with module_store(repo.work, "feedback").locked():
+            version = bump_version(repo.work, what)
         sha = repo.commit(target_tree, head.commit, message(
-            f"Restored {label}", "", trailers(repo.work, "restore", extra={"Rapport-Restored": target})))
-    print(f"restored {label}: {', '.join(changed)}")
+            f"v{version}: {what}", "", trailers(repo.work, "restore", version, extra={"Rapport-Restored": target})))
+    print(f"{what} ({target[:7]}) → v{version}: {', '.join(changed)}")
     print(f"snapshot {sha[:7]}; the state before it is {head.commit[:7]}"
           f"{' (your edits, saved first)' if saved else ''}: `rapport history restore {head.commit[:7]}` "
           "brings it back")

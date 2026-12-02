@@ -17,7 +17,7 @@ from rapport_core.cli import main
 from rapport_core.feedback import Store, make_item
 from rapport_core.history import Repo
 from rapport_core.serve import make_server
-from rapport_core.util import state_dir
+from rapport_core.util import read_state, state_dir
 
 ROOT = Path(__file__).resolve().parent.parent
 pytestmark = pytest.mark.skipif(not shutil.which("git"), reason="git not installed")
@@ -194,11 +194,41 @@ def test_restore_round_trip(report, capsys):
     assert kinds(d) == ["restore", "edit", "resolve", "round", "start"]       # nothing rewritten, nothing lost
     assert Repo(d).log()[1]["subject"] == "Edits before restoring v1"
     restore = Repo(d).log()[0]
-    assert restore["trailers"]["Rapport-Restored"] == Repo(d).resolve("v1") and restore["version"] == 2
+    # a restore is a new version, like a resolve: vN names it, and the page shows it
+    assert (restore["subject"], restore["version"]) == ("v3: restored v1", 3)
+    assert restore["trailers"]["Rapport-Restored"] == Repo(d).log()[3]["rev"]        # the round: v1 as reviewed
+    assert read_state(d)["version"] == 3 and read_state(d)["history"][-1] == {"version": 3, "note": "restored v1"}
+    assert Repo(d).resolve("v3") == restore["rev"]
 
+    back = Repo(d).log()[1]["rev"]
     code, out = run(capsys, "history", "restore", "HEAD~1", "-C", str(d))      # and back again
     assert "Unsaved line." in (d / "report.md").read_text() and (d / "assets/new.gif").exists()
+    assert Repo(d).log()[0]["subject"] == f"v4: restored {back[:7]}" and read_state(d)["version"] == 4
     assert "nothing to restore" in run(capsys, "history", "restore", "HEAD", "-C", str(d))[1]
+    assert read_state(d)["version"] == 4
+
+
+def test_a_restore_and_parallel_resolves_each_get_their_own_version(report, capsys):
+    d = report(SRC)
+    run(capsys, "history", "save", "-m", "first", "-C", str(d))
+    write(d / "report.md", SRC + "\nLater.\n")
+    run(capsys, "history", "save", "-m", "later", "-C", str(d))
+    s = Store(d)
+    ids = [s.add({"target": {"kind": "report"}, "actions": [], "comment": f"c{i}"})["id"] for i in range(6)]
+    threads = [threading.Thread(target=s.resolve, args=([i], f"fixed {i}")) for i in ids]
+    threads.append(threading.Thread(target=history._restore, args=(Repo(d), history.settings(d), "HEAD~1")))
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert sorted(h["version"] for h in read_state(d)["history"]) == list(range(2, 9))
+    assert (d / "report.md").read_text() == SRC
+    # the bump waits for the feedback store's lock, as a resolve's does
+    with s.locked():
+        t = threading.Thread(target=history._restore, args=(Repo(d), history.settings(d), "HEAD~1"))
+        t.start()
+        t.join(1.0)
+        assert t.is_alive() and read_state(d)["version"] == 8
+    t.join()
+    assert read_state(d)["version"] == 9
 
 
 def test_restore_never_overwrites_a_file_the_history_lacks(report, capsys):
@@ -209,6 +239,7 @@ def test_restore_never_overwrites_a_file_the_history_lacks(report, capsys):
     write(d / "assets/a.gif", "x" * 9_000_000)        # over max_inline_mb: not a source
     code, out = run(capsys, "history", "restore", "HEAD~1", "-C", str(d))
     assert code == 2 and "restore stopped" in out and (d / "assets/a.gif").stat().st_size == 9_000_000
+    assert read_state(d).get("version", 1) == 1
 
 
 def test_list_show_diff_and_refs(report, capsys):

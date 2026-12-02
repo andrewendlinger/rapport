@@ -65,7 +65,7 @@ Each report keeps a history of its sources: a git repository whose git dir is `.
 | `edit` | `rapport serve` starting and `rapport build`, when the sources changed since the last snapshot; before a restore or `init --force`. Not serve's automatic rebuilds |
 | `round` | a feedback round begins (the reader's first comment while none is open): what the reader reviewed |
 | `resolve` | each `rapport feedback resolve`, after the version goes up |
-| `restore` | `rapport history restore` |
+| `restore` | `rapport history restore`, after the version goes up |
 | `publish` | `rapport confluence record` |
 | `save` | `rapport history save -m "…"` |
 
@@ -74,10 +74,10 @@ Each report keeps a history of its sources: a git repository whose git dir is `.
 - `rapport history [-n N] [--json]`: the snapshots, newest first: rev, date, kind, version, subject, lines changed.
 - `rapport history show <ref>`: one snapshot's message and its change.
 - `rapport history diff [<ref> [<ref>]]`: between two snapshots, or from one (default: the last) to the report as it is now.
-- `rapport history restore <ref>`: the sources as they were then. It rewrites nothing and loses nothing: changes since the last snapshot become an `edit` snapshot first, and the restore is a new snapshot that `restore` can undo. It never overwrites a file the history doesn't hold. Open feedback re-locates as after any edit.
+- `rapport history restore <ref>`: the sources as they were then, as a new version (`state.json` notes "restored v3"), so the page's version matches its content. It rewrites nothing and loses nothing: changes since the last snapshot become an `edit` snapshot first, and the restore is a new snapshot that `restore` can undo. It never overwrites a file the history doesn't hold. Open feedback re-locates as after any edit.
 - `rapport history save -m "<message>"`: a checkpoint.
 
-A `<ref>` is `vN`, the `resolve` snapshot that made version N (for a version without one, such as v1, the newest snapshot at it), or any git rev: a hash from the list, `HEAD~2`.
+A `<ref>` is `vN`, the snapshot that made version N: a `resolve` or a `restore` (the newest, if there are several). For a version nothing made, such as v1, it is the newest snapshot at that version. Or any git rev: a hash from the list, `HEAD~2`.
 
 **For tools (stable):** every commit's author is `rapport`, and its message ends in git trailers:
 
@@ -90,7 +90,7 @@ A `<ref>` is `vN`, the `resolve` snapshot that made version N (for a version wit
 | `Rapport-Restored` | `restore`: the full hash of the snapshot brought back |
 | `Rapport-Page`, `Rapport-Page-Version` | `publish`: the Confluence page id and version |
 
-A `resolve` subject is `vN: <note>`; its body has one entry per item: the id and actions, an indented `quote:`, `comment:` and the `thread:` if there is one. `rapport history --json` prints `{report, total, snapshots}`; each snapshot has `rev`, `short`, `date` (ISO 8601), `kind`, `version`, `round` (the highest, or null), `items`, `subject`, `body` (the message without subject and trailers), `added`, `removed`, `files` (the paths it changed) and `trailers`. To read the repository yourself: `git --git-dir=.rapport/history --work-tree=. log`, from the report folder.
+A `resolve` subject is `vN: <note>`, a `restore` one `vN: restored v3` (or `restored <short rev>`); its body has one entry per item: the id and actions, an indented `quote:`, `comment:` and the `thread:` if there is one. `rapport history --json` prints `{report, total, snapshots}`; each snapshot has `rev`, `short`, `date` (ISO 8601), `kind`, `version`, `round` (the highest, or null), `items`, `subject`, `body` (the message without subject and trailers), `added`, `removed`, `files` (the paths it changed) and `trailers`. To read the repository yourself: `git --git-dir=.rapport/history --work-tree=. log`, from the report folder.
 
 ## Writing log
 
