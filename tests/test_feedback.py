@@ -330,7 +330,9 @@ def test_an_action_no_longer_configured_still_lists(report):
     described = describe(s.items(), cfg, src)
     out = format_items(described, "report.md", src, 1)
     assert "FB-1 · AI slop (slop: no longer configured) · Summary · report.md:3" in out
-    assert "comment: too generic" in out and "do:" not in out and described[0]["unconfigured"] == ["slop"]
+    assert "comment: too generic" in out and described[0]["unconfigured"] == ["slop"]
+    # the instruction the action had, so the item still says what to do
+    assert "  do: Rewrite this in plain, concise, simply worded language that is easy to follow" in out
     # the reader can still edit it; a new unknown action is still refused
     assert update_fields({"actions": ["slop"], "comment": "plainer"}, cfg, keep=["slop"])["actions"] == ["slop"]
     with pytest.raises(RapportError, match="unknown action 'slop'"):

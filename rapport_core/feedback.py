@@ -461,6 +461,18 @@ LEARN_TEXT = {
 }
 
 
+# the instructions of the actions that left the defaults (0.9.0's module.toml, verbatim): open
+# items made with them still say what to do when the action isn't configured any more
+REMOVED_ACTIONS = {
+    "slop": "Rewrite this in plain, concise, simply worded language that is easy to follow and understand. "
+            "Not unnecessarily descriptive or verbose: to the point and human-friendly. Keep the facts.",
+    "verbose": "Cut this to about half its length without losing information: drop restatement, filler, "
+               "and throat-clearing.",
+    "unclear": "Make this easier to understand: say it more simply, define terms on first use, and add a short "
+               "concrete example if that helps.",
+}
+
+
 def describe(items: list[dict], cfg, source: str) -> list[dict]:
     acts = {a["id"]: a for a in actions_config(cfg)}
     out = []
@@ -474,6 +486,8 @@ def describe(items: list[dict], cfg, source: str) -> list[dict]:
             labels.append(label)
             if not conf:
                 gone.append(a)      # an item from before the action was removed from config
+                if a in REMOVED_ACTIONS:
+                    todo.append(REMOVED_ACTIONS[a])
                 continue
             reply = reply or conf.get("reply") is True
             instr = instruction_for(conf)
