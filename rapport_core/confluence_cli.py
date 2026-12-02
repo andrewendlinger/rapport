@@ -71,7 +71,10 @@ def confluence_cmd(args, report_dir: Path) -> int:
                            "(contentFormat \"html\") to a file and pass it")
     page = read_page(args.page)
     if args.action == "record":
-        return sync.record(report_dir, page, force=args.force, sets=args.set)
+        from . import history
+        code = sync.record(report_dir, page, force=args.force, sets=args.set)
+        history.published(report_dir, page)
+        return code
     if args.action == "diff":
         return sync.diff(report_dir, page, sets=args.set)
     if args.action == "prepare":

@@ -18,7 +18,7 @@ from pathlib import Path
 from . import config as config_mod
 from .parse import Diag, Document, parse
 from .render import Renderer
-from .util import BLOCKS_FILE, RapportError, atomic_write, ensure_state_dir, read_state, unique
+from .util import BLOCKS_FILE, STATE_DIR, RapportError, atomic_write, ensure_state_dir, read_state, unique
 
 
 @dataclass
@@ -77,10 +77,19 @@ def build(report_dir: Path, sets=None, serve_data: dict | None = None, write: bo
     if write:
         atomic_write(cfg.output_path, html)
         atomic_write(ensure_state_dir(report_dir, commit) / BLOCKS_FILE, json.dumps(
-            {"version": state.get("version", 1), "blocks": static.blocks}, ensure_ascii=False) + "\n")
+            {"version": state.get("version", 1), "blocks": static.blocks, "files": files_read(report_dir, assets)},
+            ensure_ascii=False) + "\n")
     return BuildResult(html=html, served_html=served_html, config=cfg, doc=doc, errors=errors,
                        warnings=unique(warnings), notices=git_notices(cfg.state_dir, commit), blocks=static.blocks,
                        assets=sorted(assets))
+
+
+def files_read(report_dir: Path, paths) -> list[str]:
+    """The files a build read inside the report folder, relative to it: images, data, CSS. The
+    history tracks them with the report's other sources (history.sources)."""
+    state = report_dir / STATE_DIR
+    return sorted(p.relative_to(report_dir).as_posix() for p in map(Path, paths)
+                  if p.is_relative_to(report_dir) and not p.is_relative_to(state) and p.is_file())
 
 
 def _git(cwd: Path, *args) -> subprocess.CompletedProcess | None:

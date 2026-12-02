@@ -9,7 +9,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from . import __version__, writinglog
+from . import __version__, history, writinglog
 from . import config as config_mod
 from .schema import is_leaf, load_core_tree
 from .util import RapportError, state_dir, toml_repr
@@ -26,13 +26,15 @@ tags = []
 Lead with the conclusions.
 """
 
-VALUE_OPTIONS = {"-C", "--set", "--key", "--kind", "--scope", "--note", "--quote", "--block", "--action", "--extends"}
+VALUE_OPTIONS = {"-C", "--set", "--key", "--kind", "--scope", "--note", "--quote", "--block", "--action", "--extends",
+                 "-n", "-m", "--message"}
 
 # commands whose first positional is an action: `rapport feedback <dir>` means `feedback list <dir>`
 DEFAULT_ACTIONS = {
     "feedback": ("list", {"list", "resolve", "reopen", "add"}),
     "config": ("show", {"show", "validate", "defaults", "paths"}),
     "modules": ("list", {"list", "info", "new", "check", "diff", "state"}),
+    "history": ("list", {"list", "show", "diff", "restore", "save"}),
 }
 
 
@@ -70,11 +72,14 @@ def cmd_init(args) -> int:
     src = d / "report.md"
     if src.exists() and not args.force:
         raise RapportError(f"{src} exists (use --force to overwrite)")
+    if src.exists():
+        history.edited(d, None, "init")         # --force: the report it replaces stays in the history
     d.mkdir(parents=True, exist_ok=True)
     (d / "assets").mkdir(exist_ok=True)
     title = args.title or d.name.replace("-", " ").replace("_", " ").capitalize()
     src.write_text(REPORT_TEMPLATE.format(title=toml_repr(title), today=date.today().isoformat()),
                    encoding="utf-8")
+    history.created(d)
     print(f"created {src}")
     print(f"next: rapport brief {d}   (writing rules + modules), then write report.md")
     return 0
@@ -90,6 +95,7 @@ def cmd_build(args) -> int:
     print_messages(res.messages())
     print(f"{'built' if res.ok else 'built with errors'} {res.config.output_path}")
     writinglog.agent_done(d, res.config, res.blocks, "build")
+    history.edited(d, res.config, "build")
     return 0 if res.ok else 1
 
 
@@ -123,6 +129,10 @@ def cmd_hub(args) -> int:
 def cmd_feedback(args) -> int:
     from . import feedback
     return feedback.cli(args, report_dir_of(args))
+
+
+def cmd_history(args) -> int:
+    return history.cli(args, report_dir_of(args))
 
 
 def cmd_lint(args) -> int:
@@ -395,6 +405,15 @@ def build_parser() -> argparse.ArgumentParser:
     for sp in (fl, fr, fo, fa):
         sp.add_argument("-C", metavar="DIR", default=argparse.SUPPRESS, help="report folder")
 
+    p = add("history", cmd_history, "the report's snapshots: list, show <ref>, diff [<ref> [<ref>]], restore <ref>, "
+            "save -m \"…\"", dir_arg=False)
+    p.add_argument("action", nargs="?", default="list", choices=["list", "show", "diff", "restore", "save"])
+    p.add_argument("refs", nargs="*", metavar="REF",
+                   help="vN (the resolve that made version N) or a rev from the list; a trailing folder is the report")
+    p.add_argument("-n", type=int, default=20, help="(list) the newest N snapshots (default 20; 0: all)")
+    p.add_argument("-m", "--message", help="(save) what this checkpoint is")
+    p.add_argument("--json", action="store_true", help="(list) machine-readable output")
+
     add("lint", cmd_lint, "check writing rules (avoid-list, paragraph length) and build problems")
     add("brief", cmd_brief, "print the writing rules and module catalog the agent writes against")
 
@@ -494,6 +513,9 @@ def main(argv=None) -> int:
     args, extra = ap.parse_known_args(with_default_action(sys.argv[1:] if argv is None else argv))
     if extra and getattr(args, "ids", None) and not any(x.startswith("-") for x in extra):
         args.ids += extra       # `feedback resolve FB-1 --note "…" <dir>`: argparse ends the ids at --note
+        extra = []
+    if extra and isinstance(getattr(args, "refs", None), list) and not any(x.startswith("-") for x in extra):
+        args.refs += extra      # `history save -m "…" <dir>`: the same for refs
         extra = []
     if extra and not any(x.startswith("-") for x in extra):
         extra = fill_split_positionals(ap, args, extra)

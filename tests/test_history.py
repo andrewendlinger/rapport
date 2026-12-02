@@ -1,0 +1,331 @@
+"""The report's history: a git repository in .rapport/history/ with the report folder as its
+work tree, one snapshot per event, and `rapport history`."""
+
+import json
+import shutil
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+from conftest import GIF, write
+from rapport_core import history
+from rapport_core.build import build
+from rapport_core.cli import main
+from rapport_core.feedback import Store, make_item
+from rapport_core.history import Repo
+from rapport_core.serve import make_server
+from rapport_core.util import state_dir
+
+ROOT = Path(__file__).resolve().parent.parent
+pytestmark = pytest.mark.skipif(not shutil.which("git"), reason="git not installed")
+SRC = "## Summary\n\nAlpha stays.\n\nBeta is far too long and wordy for what it says.\n"
+
+
+@pytest.fixture(autouse=True)
+def fresh(monkeypatch):
+    """Each test finds git anew (one of them hides it) and gets its own warnings."""
+    history.git_available.cache_clear()
+    monkeypatch.setattr(history, "_warned", set())
+    yield
+    history.wait()
+    history.git_available.cache_clear()
+
+
+def run(capsys, *argv):
+    code = main(list(argv))
+    history.wait()
+    out = capsys.readouterr()
+    return code, out.out + out.err
+
+
+def kinds(d):
+    return [e["kind"] for e in Repo(d).log()]
+
+
+def tracked(d, rev="HEAD"):
+    return Repo(d).git("ls-tree", "-r", "--name-only", rev).split()
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd, capture_output=True,
+                          text=True, check=True, timeout=30).stdout
+
+
+def comment(d, start, text):
+    """A reader's comment on the block starting with `start`, as the server's route makes it."""
+    res = build(d)
+    bid = next(k for k, v in res.blocks.items() if v["src"].startswith(start))
+    item = make_item({"target": {"kind": "text", "blocks": [bid], "quote": start}, "comment": text},
+                     res.config, res.blocks, 1)
+    added = Store(d).add(item, res.blocks)
+    history.wait()
+    return added
+
+
+# ── where it lives ─────────────────────────────────────────────────────────── #
+def test_a_report_gets_a_history_and_never_a_dot_git(capsys, isolated_home):
+    d = isolated_home / "proj" / "reports" / "r"
+    run(capsys, "init", str(d), "--title", "Cache")
+    write(d / "report.md", SRC)
+    run(capsys, "build", str(d))
+    run(capsys, "build", str(d))                    # unchanged: no second edit snapshot
+    assert kinds(d) == ["edit", "create"]
+    assert not any(p.name == ".git" for p in isolated_home.rglob(".git"))
+    config = (state_dir(d) / "history" / "config").read_text()
+    assert "bare = true" in config and "worktree" not in config     # nothing absolute: the folder may move
+
+
+def test_the_outer_repo_still_tracks_the_report_and_never_sees_the_history(report, capsys):
+    d = report(SRC, {"reports/r/assets/a.gif": GIF})
+    proj = d.parent.parent
+    git(proj, "init", "-q")
+    run(capsys, "build", str(d), "--set", "history.enabled=false")
+    git(proj, "add", "-A")
+    git(proj, "commit", "-qm", "report")
+    before = git(proj, "status", "--porcelain")
+    run(capsys, "history", "save", "-m", "checkpoint", "-C", str(d))
+    run(capsys, "feedback", "add", "say more", "--quote", "Alpha stays", "-C", str(d))
+    run(capsys, "feedback", "resolve", "FB-1", "--note", "said more", "-C", str(d))
+    assert kinds(d) == ["resolve", "round", "save", "start"]
+    assert git(proj, "status", "--porcelain") == before == ""
+    write(d / "report.md", SRC + "\nMore.\n")
+    assert git(proj, "status", "--porcelain") == " M reports/r/report.md\n"     # not an embedded repo
+    assert "reports/r/report.md" in git(proj, "ls-files")
+
+
+def test_a_report_at_a_project_root_tracks_its_sources_only(report, capsys):
+    files = {"reports/r/figures/plot.gif": GIF, "reports/r/assets/logo.gif": GIF,
+             "reports/r/assets/huge.bin": b"x" * 4096, "reports/r/assets/.DS_Store": b"x",
+             "reports/r/src/main.py": "print()\n", "reports/r/README.md": "# project\n",
+             "reports/r/data/table.csv": "a,b\n", "reports/r/rapport.toml": "[report]\nmax_inline_mb = 0.002\n"}
+    d = report(SRC + "\n![plot](figures/plot.gif)\n", files)
+    (d / ".git").mkdir()
+    run(capsys, "build", str(d))
+    assert tracked(d) == ["assets/logo.gif", "figures/plot.gif", "rapport.toml", "report.md"]
+
+
+# ── events ─────────────────────────────────────────────────────────────────── #
+def test_rounds_and_resolves_are_snapshots_with_trailers(report, capsys):
+    d = report(SRC)
+    run(capsys, "build", str(d))
+    comment(d, "Beta", "Shorter, please.\n--- and keep the point")
+    comment(d, "Alpha", "fine")                         # the same round: no second round snapshot
+    write(d / "report.md", SRC.replace("far too long and wordy for what it says", "short"))
+    code, out = run(capsys, "feedback", "resolve", "FB-1", "FB-2", "--note", "Cut Beta to two words", "-C", str(d))
+    assert code == 0, out
+    resolve, rnd, start = Repo(d).log()
+    assert (rnd["kind"], rnd["round"], rnd["version"], rnd["files"]) == ("round", 1, 1, [])
+    assert resolve["subject"] == "v2: Cut Beta to two words" and resolve["files"] == ["report.md"]
+    assert resolve["trailers"] == {"Rapport-Kind": "resolve", "Rapport-Version": "2", "Rapport-Round": "1",
+                                   "Rapport-Items": "FB-1, FB-2"}
+    assert 'FB-1 · Comment\n  quote: "Beta"\n  comment: Shorter, please.\n    --- and keep the point' in resolve["body"]
+    # git's own parser finds the trailers too: no line of a comment ends the message for it
+    kinds_by_git = Repo(d).git("log", "--format=%(trailers:key=Rapport-Kind,valueonly)").split()
+    assert kinds_by_git == ["resolve", "round", "start"]
+
+
+def test_the_thread_goes_into_the_resolve_message(report):
+    d = report(SRC)
+    item = {"id": "FB-3", "actions": ["verbose"], "action_labels": {"verbose": {"label": "Too verbose"}},
+            "comment": "trim", "target": {"kind": "text", "quote": "Beta is far too long"}, "round": 2,
+            "thread": [{"by": "agent", "text": "All of it?", "at": "2026-12-01T10:00:00+00:00"},
+                       {"by": "reader", "text": "Just the end.", "at": "2026-12-01T10:05:00+00:00"}]}
+    history.resolved(d, None, [item], 4, "Trimmed the end")
+    assert Repo(d).log()[0]["body"] == ('FB-3 · Too verbose\n  quote: "Beta is far too long"\n  comment: trim\n'
+                                        "  thread:\n    agent: All of it?\n    reader: Just the end.")
+
+
+def test_serve_start_snapshots_edits_but_its_rebuilds_dont(report):
+    d = report(SRC)
+    httpd, app, url, cfg = make_server(d, port=0, pinned=True)
+    httpd.server_close()
+    write(d / "report.md", SRC + "\nEdited while serving.\n")
+    app.rebuild()
+    assert kinds(d) == ["start"]
+    httpd, app, url, cfg = make_server(d, port=0, pinned=True)
+    httpd.server_close()
+    assert kinds(d) == ["edit", "start"] and Repo(d).log()[0]["subject"] == "Edits found at serve start"
+
+
+def test_publish_records_the_page(report, capsys, tmp_path):
+    d = report(SRC)
+    page = write(tmp_path / "page.json", json.dumps({"id": "123", "title": "Cache", "version": {"number": 7},
+                                                     "body": "<p>Alpha stays.</p>"}))
+    run(capsys, "confluence", "record", str(page), "-C", str(d))
+    e = Repo(d).log()[0]
+    assert (e["kind"], e["trailers"]["Rapport-Page"], e["trailers"]["Rapport-Page-Version"]) == ("publish", "123", "7")
+
+
+def test_init_force_keeps_the_report_it_replaces(capsys, isolated_home):
+    d = isolated_home / "r"
+    run(capsys, "init", str(d))
+    write(d / "report.md", "My long draft.\n")
+    run(capsys, "init", str(d), "--force")
+    assert kinds(d) == ["create", "edit", "create"]
+    assert Repo(d).git("show", "HEAD~1:report.md") == "My long draft.\n"
+
+
+def test_an_existing_report_starts_its_history_lazily(report, capsys):
+    d = report(SRC, {"reports/r/.rapport/state.json": json.dumps({"version": 4})})
+    assert not (state_dir(d) / "history").exists()
+    run(capsys, "build", str(d))
+    (e,) = Repo(d).log()
+    assert (e["kind"], e["version"], e["subject"]) == ("start", 4, "History starts here, at v4")
+
+
+# ── `rapport history` ─────────────────────────────────────────────────────────── #
+def test_restore_round_trip(report, capsys):
+    d = report(SRC, {"reports/r/assets/old.gif": GIF})
+    run(capsys, "build", str(d))
+    comment(d, "Beta", "shorter")
+    write(d / "report.md", SRC.replace("far too long and wordy for what it says", "short"))
+    (d / "assets/old.gif").unlink()
+    write(d / "assets/new.gif", "GIF89a new")
+    run(capsys, "feedback", "resolve", "FB-1", "--note", "cut", "-C", str(d))
+    write(d / "report.md", (d / "report.md").read_text() + "\nUnsaved line.\n")     # not snapshotted yet
+
+    code, out = run(capsys, "history", "restore", "v1", str(d))
+    assert code == 0, out
+    assert (d / "report.md").read_text() == SRC and (d / "assets/old.gif").read_bytes() == GIF
+    assert not (d / "assets/new.gif").exists()
+    assert kinds(d) == ["restore", "edit", "resolve", "round", "start"]       # nothing rewritten, nothing lost
+    assert Repo(d).log()[1]["subject"] == "Edits before restoring v1"
+    restore = Repo(d).log()[0]
+    assert restore["trailers"]["Rapport-Restored"] == Repo(d).resolve("v1") and restore["version"] == 2
+
+    code, out = run(capsys, "history", "restore", "HEAD~1", "-C", str(d))      # and back again
+    assert "Unsaved line." in (d / "report.md").read_text() and (d / "assets/new.gif").exists()
+    assert "nothing to restore" in run(capsys, "history", "restore", "HEAD", "-C", str(d))[1]
+
+
+def test_restore_never_overwrites_a_file_the_history_lacks(report, capsys):
+    d = report(SRC, {"reports/r/assets/a.gif": GIF})
+    run(capsys, "build", str(d))
+    (d / "assets/a.gif").unlink()
+    run(capsys, "history", "save", "-m", "no gif", "-C", str(d))
+    write(d / "assets/a.gif", "x" * 9_000_000)        # over max_inline_mb: not a source
+    code, out = run(capsys, "history", "restore", "HEAD~1", "-C", str(d))
+    assert code == 2 and "restore stopped" in out and (d / "assets/a.gif").stat().st_size == 9_000_000
+
+
+def test_list_show_diff_and_refs(report, capsys):
+    d = report(SRC)
+    run(capsys, "build", str(d))
+    comment(d, "Beta", "shorter")
+    write(d / "report.md", SRC.replace("far too long and wordy for what it says", "short"))
+    run(capsys, "feedback", "resolve", "FB-1", "--note", "Cut Beta", "-C", str(d))
+    write(d / "report.md", SRC + "\nNew.\n")
+
+    code, out = run(capsys, "history", "-C", str(d))
+    lines = out.splitlines()
+    assert lines[0].endswith("3 snapshots, newest first")
+    assert "resolve  v2   v2: Cut Beta  +1 -1" in lines[1] and "round    v1   Round 1 begins at v1  (no change)" in lines[2]
+    data = json.loads(run(capsys, "history", "--json", "-n", "1", str(d))[1])
+    assert data["total"] == 3 and [s["kind"] for s in data["snapshots"]] == ["resolve"]
+    assert set(data["snapshots"][0]) == {"rev", "short", "date", "kind", "version", "round", "items", "subject",
+                                         "body", "added", "removed", "files", "trailers"}
+
+    out = run(capsys, "history", "show", "v2", str(d))[1]
+    assert "v2: Cut Beta" in out and "-Beta is far too long" in out and "+Beta is short." in out
+    assert "(no change to the sources" in run(capsys, "history", "show", "v1", "-C", str(d))[1]    # v1: the round
+    out = run(capsys, "history", "diff", "v2", "-C", str(d))[1]
+    assert out.startswith("v2 → now") and "+New." in out
+    out = run(capsys, "history", "diff", "v1", "v2", "-C", str(d))[1]
+    assert "+Beta is short." in out and "New." not in out
+    assert "no snapshot at v9" in run(capsys, "history", "show", "v9", "-C", str(d))[1]
+    code, out = run(capsys, "history", "save", "-m", "Before the rewrite", str(d))
+    assert code == 0 and Repo(d).log()[0]["subject"] == "Before the rewrite"
+
+
+def test_switched_off(report, capsys):
+    d = report("+++\n[history]\nenabled = false\n+++\n" + SRC)
+    run(capsys, "build", str(d))
+    run(capsys, "feedback", "add", "c", "-C", str(d))
+    assert not (state_dir(d) / "history").exists()
+    code, out = run(capsys, "history", "save", "-m", "x", "-C", str(d))
+    assert code == 2 and "history is off" in out
+
+
+# ── robustness ──────────────────────────────────────────────────────────────── #
+def test_without_git_nothing_fails(report, capsys, monkeypatch, tmp_path):
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    history.git_available.cache_clear()
+    d = report(SRC)
+    out = ""
+    for argv in (["build", str(d)], ["feedback", "add", "c", "-C", str(d)],
+                 ["feedback", "resolve", "FB-1", "--note", "n", "-C", str(d)]):
+        code, text = run(capsys, *argv)
+        assert code == 0, text
+        out += text
+    httpd, *_ = make_server(d, port=0, pinned=True)
+    httpd.server_close()
+    out += capsys.readouterr().err
+    assert out.count("warning: history: git not found") == 1 and not (state_dir(d) / "history").exists()
+    code, text = run(capsys, "history", "-C", str(d))
+    assert code == 2 and "needs git" in text
+
+
+def test_a_failing_git_warns_once_and_carries_on(report, capsys):
+    d = report(SRC)
+    write(state_dir(d) / "history" / "HEAD", "garbage\n")         # a broken repository
+    out = ""
+    for argv in (["build", str(d)], ["feedback", "add", "c", "-C", str(d)]):
+        code, text = run(capsys, *argv)
+        assert code == 0, text
+        out += text
+    history.edited(d, None, "build")
+    out += capsys.readouterr().err
+    assert out.count("warning: history: no snapshot taken") == 1
+
+
+def test_the_users_git_setup_doesnt_leak_in(report, capsys, monkeypatch, tmp_path, isolated_home):
+    d = report(SRC)
+    run(capsys, "build", str(d))
+    marker = tmp_path / "ran"
+    hooks = tmp_path / "hooks"
+    for hook in ("pre-commit", "post-commit", "reference-transaction"):
+        write(hooks / hook, f"#!/bin/sh\ntouch {marker}\nexit 1\n").chmod(0o755)
+    write(isolated_home / ".gitconfig", f"[core]\n\thooksPath = {hooks}\n[commit]\n\tgpgSign = true\n"
+                                        "[user]\n\tname = Someone\n")
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))           # as from inside another repo's hook
+    monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "index"))
+    # a project could ship a history config whose filter runs code
+    config = state_dir(d) / "history" / "config"
+    write(config, config.read_text() + f"[filter \"x\"]\n\tclean = touch {marker}\n")
+    write(d / ".gitattributes", "* filter=x\n")
+    write(d / "report.md", SRC + "\nMore.\n")
+    run(capsys, "build", str(d))
+    assert kinds(d) == ["edit", "start"] and not marker.exists() and not (tmp_path / "index").exists()
+    assert Repo(d).git("log", "--format=%an %ae %G?").split("\n")[:2] == ["rapport rapport@localhost N"] * 2
+    assert "filter" not in config.read_text()
+
+
+def test_the_folder_can_move(report, capsys, isolated_home):
+    d = report(SRC)
+    run(capsys, "build", str(d))
+    moved = isolated_home / "elsewhere"
+    shutil.move(str(d), str(moved))
+    write(moved / "report.md", SRC + "\nMoved.\n")
+    run(capsys, "build", str(moved))
+    assert kinds(moved) == ["edit", "start"] and "Moved." in Repo(moved).git("show", "HEAD:report.md")
+
+
+def test_concurrent_snapshots_queue_up(report, capsys):
+    """The server commits a round while the CLI commits a resolve: threads and processes alike."""
+    d = report(SRC)
+    run(capsys, "history", "save", "-m", "first", "-C", str(d))
+    procs = [subprocess.Popen([sys.executable, str(ROOT / "scripts" / "rapport.py"), "history", "save", "-m",
+                               f"process {i}", "-C", str(d)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+             for i in range(3)]
+    threads = [threading.Thread(target=history.snapshot, args=(d, "save", f"thread {i}")) for i in range(5)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    outs = [p.communicate(timeout=60)[0].decode() for p in procs]
+    assert all(p.returncode == 0 for p in procs), outs
+    subjects = [e["subject"] for e in Repo(d).log()]
+    assert len(subjects) == 10 and sorted(subjects[:8]) == sorted([f"process {i}" for i in range(3)]
+                                                                 + [f"thread {i}" for i in range(5)])
+    assert Repo(d).git("rev-list", "--merges", "HEAD") == ""      # one line of history
