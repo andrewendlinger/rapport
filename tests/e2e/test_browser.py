@@ -860,10 +860,26 @@ def test_reports_hub_filters_serves_and_stops(report, isolated_home, page):
         assert running(one)["url"] == tab.value.url
         page.wait_for_selector(".rp-reports-row.is-serving", timeout=10000)      # rebuilt and reloaded
         assert page.locator(".rp-reports-filter").input_value() == "sms"         # the filter survives it
+        # open already: its title brings that tab back, unreloaded, instead of opening another
+        report_tab = tab.value
+        report_tab.wait_for_selector(".rp-content")
+        report_tab.evaluate("window.marker = 1")
+        tabs = len(page.context.pages)
+        page.locator(".rp-reports-row.is-serving .rp-reports-title").click()
+        page.wait_for_timeout(800)
+        assert len(page.context.pages) == tabs and report_tab.evaluate("window.marker") == 1
+        page.locator(".rp-reports-row.is-serving .rp-reports-thumb").click()
+        page.wait_for_timeout(800)
+        assert len(page.context.pages) == tabs and report_tab.evaluate("window.marker") == 1
         page.locator(".rp-reports-row.is-serving").hover()
         page.locator(".rp-reports-row.is-serving [data-act=stop]").click()
         page.wait_for_selector(".rp-reports-row.is-serving", state="detached", timeout=10000)
         assert running(one) is None
+        # served again: its old tab takes it back, no new one
+        page.locator(".rp-reports-row").filter(has_text="Belt run").hover()
+        page.locator(".rp-reports-row").filter(has_text="Belt run").locator("[data-act=serve]").click()
+        page.wait_for_selector(".rp-reports-row.is-serving", timeout=20000)
+        assert running(one) and len(page.context.pages) == tabs
     finally:
         stop(one)
         httpd.shutdown()

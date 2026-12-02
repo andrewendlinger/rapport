@@ -59,14 +59,32 @@ Rapport.module("reports", {
       box.textContent = err.message || String(err);
     }
 
+    // One tab per report, found again by its name: a report already open in a tab this page
+    // opened comes to the front instead of opening twice. window.open("", name) returns that tab
+    // without reloading it, or a new blank one. The tab must keep its opener, or the browser
+    // won't find it by name; it is a local rapport page, and an opener lets it navigate this
+    // page, not read it.
+    function tabName(dir) {
+      var h = 5381;
+      for (var i = 0; i < dir.length; i++) h = ((h << 5) + h + dir.charCodeAt(i)) | 0;
+      return "rapport-" + (h >>> 0).toString(36);
+    }
+    function reportTab(row) {      // {tab, fresh}: fresh is a blank tab still to be pointed at the report
+      var tab = window.open("", tabName(row.getAttribute("data-dir") || ""));
+      if (!tab) return null;       // a popup blocker: the caller falls back
+      var fresh;
+      try { fresh = tab.location.href === "about:blank"; } catch (e) { fresh = false; }   // another origin: the report
+      if (!fresh) tab.focus();
+      return { tab: tab, fresh: fresh };
+    }
+
     function act(btn) {
       var what = btn.getAttribute("data-act");
       var row = btn.closest(".rp-reports-row");
-      var tab = null;
-      if (what === "serve") {
-        tab = window.open("", "_blank");      // now, in the click: later it'd be a blocked popup
-        if (tab) tab.opener = null;
-      }
+      // in the click itself: later it'd be a blocked popup. An open tab of a stopped report
+      // reconnects by itself once the server is back on its port.
+      var open = what === "serve" && row ? reportTab(row) : null;
+      var tab = open && open.fresh ? open.tab : null;
       btn.disabled = true;
       pending++;
       Rapport.api("reports", "/" + what, { body: row ? { dir: row.getAttribute("data-dir") } : {} }).then(function (res) {
@@ -81,6 +99,15 @@ Rapport.module("reports", {
         if (row) fail(row, err); else window.alert(err.message);
       });
     }
+
+    el.addEventListener("click", function (ev) {     // a serving report's title or picture: its tab, if open
+      var link = ev.target.closest("a.rp-reports-title, a.rp-reports-thumb");
+      if (!link || !el.contains(link) || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+      var open = reportTab(link.closest(".rp-reports-row"));
+      if (!open) return;           // blocked: the link opens a new tab as before
+      ev.preventDefault();
+      if (open.fresh) open.tab.location.href = link.href;
+    });
 
     // the hub's "how to keep it" hint: in a browser tab only (an installed app window has done it), until dismissed
     var keep = el.querySelector(".rp-reports-keep"), KEEP = "rp-reports-keep";

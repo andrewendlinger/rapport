@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The hub reuses a report's tab:** clicking a report that is already open in a tab the hub opened brings that tab to the front instead of opening another, without reloading it; Serve after Stop does the same. Cmd-click still opens a new tab, and tabs opened elsewhere (`rapport serve`, an agent) aren't found.
+
 ## 0.9.0 (2026-11-27)
 
 - **The hub keeps one address:** `[hub] port` (default 4840), so a bookmark or an installed web app keeps working. When another program holds the port, `rapport hub` stops with a hint to find it instead of moving to the next port, and a changed `[hub] port` moves a running hub. The `[serve] port` in an older hub's `report.md` no longer counts; delete it if you like.
