@@ -255,7 +255,7 @@ def test_without_git_nothing_fails(report, capsys, monkeypatch, tmp_path):
     history.git_available.cache_clear()
     d = report(SRC)
     out = ""
-    for argv in (["build", str(d)], ["feedback", "add", "c", "-C", str(d)],
+    for argv in (["init", str(tmp_path / "new")], ["build", str(d)], ["feedback", "add", "c", "-C", str(d)],
                  ["feedback", "resolve", "FB-1", "--note", "n", "-C", str(d)]):
         code, text = run(capsys, *argv)
         assert code == 0, text
