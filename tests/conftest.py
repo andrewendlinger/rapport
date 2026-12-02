@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from rapport_core import config as config_mod  # noqa: E402
+from rapport_core import history  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -27,6 +28,9 @@ def isolated_home(tmp_path, monkeypatch):
     monkeypatch.setenv("RAPPORT_TOOLS", "off")
     config_mod.start_cwd.cache_clear()          # tests chdir: each one starts afresh
     yield home
+    # a feedback round's snapshot runs on a thread of its own (history.round_began): let it finish
+    # in this test, not while the environment is being restored or during the next test
+    history.wait()
     os.environ.clear()
     os.environ.update(saved)
 
