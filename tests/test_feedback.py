@@ -71,6 +71,25 @@ def test_store_lifecycle_and_dedupe(report):
     assert s.items() == []
 
 
+def test_the_same_words_twice_in_a_line_are_two_items(report):
+    d = report("We ran the scan before the fix.\n")
+    res = build(d)
+    para = next(iter(res.blocks))
+    s = Store(d)
+
+    def flag(prefix, suffix):
+        t = {"kind": "text", "blocks": [para], "quote": "the", "prefix": prefix, "suffix": suffix}
+        return s.add(make_item({"target": t, "actions": ["delete"]}, res.config, res.blocks, 1))
+
+    first, second = flag("We ran ", " scan before the fix."), flag("We ran the scan before ", " fix.")
+    assert first["id"] != second["id"] and not second.get("duplicate")
+    assert flag("We ran ", " scan before the fix.")["duplicate"]      # the same selection again
+    out = format_items(describe(s.items(), res.config, "We ran the scan before the fix.\n"),
+                       "report.md", "We ran the scan before the fix.\n", 1)
+    assert "which: \"…We ran ⟦the⟧ scan before the fix.…\"" in out
+    assert "which: \"…We ran the scan before ⟦the⟧ fix.…\"" in out
+
+
 def test_concurrent_adds_get_unique_ids(report):
     d, cfg, blocks, para = setup(report)
     s = Store(d)
