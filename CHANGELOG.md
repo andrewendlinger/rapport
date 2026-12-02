@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 (2026-12-02)
 
 - **The same words twice in a line can each be flagged.** Marking the second "the" in a sentence no longer answers "Already flagged": only the same selection made twice counts as a repeat. Where the quoted words occur more than once, `rapport feedback` shows which one, with the text around it.
 - **The agent can answer instead of editing.** Mark a passage **Discuss** (with a question, or none for "why is this here?") and the agent replies in the item's thread with `rapport feedback reply`, in at most three short sentences (600 characters, enforced). The reply arrives live: a dot on the passage, a count in the panel, where replies come first. Answer it, which is the agent's turn again, or resolve it, which changes nothing in the report: no new version, no change bar. `rapport feedback` names the items waiting for you; `resolve` also takes them.
