@@ -33,6 +33,16 @@ def test_off_by_default(capsys, report, isolated_home):
     assert not (d / ".rapport/writing-snapshot.json").exists()
 
 
+def test_a_report_without_feedback_keeps_no_snapshot(capsys, report, isolated_home):
+    log_on(isolated_home)
+    d = report("+++\n[modules.feedback]\nenabled = false\n+++\n" + TEXT)
+    assert run(capsys, "build", str(d))[0] == 0
+    assert not (d / ".rapport/writing-snapshot.json").exists()
+    e = report(TEXT, name="with-feedback")
+    assert run(capsys, "build", str(e))[0] == 0
+    assert (e / ".rapport/writing-snapshot.json").exists()
+
+
 def test_a_resolved_item_keeps_its_block_before_and_after(capsys, report, isolated_home):
     folder = log_on(isolated_home)
     d = report(TEXT)

@@ -66,6 +66,12 @@ def enabled(cfg) -> bool:
     return cfg.get("writing.log", False) is True and log_dir() is not None
 
 
+def tracks(cfg) -> bool:
+    """Does this report keep a snapshot of its blocks? Not one without feedback (the hub): it has
+    no rounds, so nothing would ever be compared with it."""
+    return enabled(cfg) and cfg.enabled("feedback")
+
+
 _GIT_OK: dict[Path, str | None] = {}
 
 
@@ -237,7 +243,7 @@ def _snap(blocks: dict) -> list[dict]:
 def owner_edits(report_dir: Path, cfg, blocks: dict, command: str) -> None:
     """At a command that begins the agent's work: log the blocks edited since the agent's last
     finished work, as the reader's (probably), then remember the blocks as they are now."""
-    if not enabled(cfg) or not blocks:      # no blocks: a failed build, not a report emptied by hand
+    if not tracks(cfg) or not blocks:      # no blocks: a failed build, not a report emptied by hand
         return
     try:
         _owner_edits(report_dir, cfg, blocks, command)
@@ -270,7 +276,7 @@ def _owner_edits(report_dir: Path, cfg, blocks: dict, command: str) -> None:
 def agent_done(report_dir: Path, cfg, blocks: dict, command: str) -> None:
     """At a command that ends a stretch of the agent's work (build, lint, resolve): edits up to
     here are the agent's, so the snapshot moves on without logging them."""
-    if not enabled(cfg) or not blocks:
+    if not tracks(cfg) or not blocks:
         return
     try:
         with _snapshot_file(report_dir).edit() as snap:

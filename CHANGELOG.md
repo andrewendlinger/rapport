@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **No writing-log snapshot without feedback:** a report with `[modules.feedback] enabled = false`, like the hub, no longer keeps `.rapport/writing-snapshot.json`.
 - **The hub reuses a report's tab:** clicking a report that is already open in a tab the hub opened brings that tab to the front instead of opening another, without reloading it; Serve after Stop does the same. Cmd-click still opens a new tab, and tabs opened elsewhere (`rapport serve`, an agent) aren't found.
 
 ## 0.9.0 (2026-11-27)
