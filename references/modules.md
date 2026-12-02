@@ -381,7 +381,7 @@ Rapport.module("signoff", {
 
 `routes(r)` registers handlers with `r.get`, `r.post`, `r.put`, `r.patch` and `r.delete(path, fn)`. A path starts with `/`. A `{name}` segment is a path parameter: one segment, lowercase name. Literal segments win over parameters, so `/items/new` matches before `/items/{id}`. Registering a method and path twice, a bad segment, or a handler that isn't a function is an error.
 
-A handler takes one argument, the request, and returns the answer: anything JSON can hold (`None` is `null`). The server calls handlers from several threads at once, and reloads `server.py` on every rebuild, so keep state in `req.store`, never in module globals.
+A handler takes one argument, the request, and returns the answer: anything JSON can hold (`None` is `null`), or `req.Response(body, content_type="text/html; charset=utf-8", status=200, headers=None)` for a page or a file (`body` is text or bytes; `headers` are added to the server's own). `reports` hands out a report's last build that way. A `Response` passes the same Host and token checks as any answer, and a GET one still can't write state. The server calls handlers from several threads at once, and reloads `server.py` on every rebuild, so keep state in `req.store`, never in module globals.
 
 | `req.` | holds |
 |---|---|
@@ -395,6 +395,7 @@ A handler takes one argument, the request, and returns the answer: anything JSON
 | `blocks` | the block index of the last successful build: `{id: {module, lines, src, heading_path, section, text}}` |
 | `full_config` | that build's whole resolved config: `.get("report.source")`, `.module(name)` |
 | `method` | `GET`, `POST`, `PUT`, `PATCH` or `DELETE` |
+| `Response` | return `req.Response(…)` instead of JSON, above |
 
 | a handler raises | the page gets |
 |---|---|
