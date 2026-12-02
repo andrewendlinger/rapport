@@ -4,6 +4,7 @@
 
 - **Hub thumbnails without a browser:** a report without figures shows a miniature of its page, drawn from its title, subtitle and headings, instead of a headless Chrome screenshot. It is the same every time, follows the theme and dark mode, and needs no tool. The `[modules.reports] screenshots` and `browser` settings are gone.
 - **A lighter hub:** large figure thumbnails (photos, scans) are WebP when `cwebp` or an ImageMagick with WebP is installed; diagrams and other small ones stay PNG. The served page leaves out the pictures of This month and Older until you open them, and no longer rebuilds each time a listed report's page does. On one machine with 52 reports, the page went from 4.4 MB to 0.6 MB.
+- **A long status in the hub** is cut short with … (the whole text on hover) instead of running over the date.
 - **Modules:** `ctx.served` tells `prepare.py` whether it renders the served page or report.html.
 - **No writing-log snapshot without feedback:** a report with `[modules.feedback] enabled = false`, like the hub, no longer keeps `.rapport/writing-snapshot.json`.
 - **The hub reuses a report's tab:** clicking a report that is already open in a tab the hub opened brings that tab to the front instead of opening another, without reloading it; Serve after Stop does the same. Cmd-click still opens a new tab, and tabs opened elsewhere (`rapport serve`, an agent) aren't found.

@@ -37,7 +37,7 @@
           </div>
           <div class="rp-reports-sub">
             <button type="button" class="rp-reports-project" data-filter="{{ r.project }}" title="Show {{ r.project }} only">{{ r.project }}</button>
-            {% if r.status_shown and not g.cards %}<span class="rp-reports-status">{{ r.status_shown }}</span>{% endif %}
+            {% if r.status_shown and not g.cards %}<span class="rp-reports-status" title="{{ r.status_shown }}">{{ r.status_shown }}</span>{% endif %}
             {% for t in r.tags %}<button type="button" class="rp-reports-tag" data-filter="{{ t }}">#{{ t }}</button>{% endfor %}
             {% if r.subtitle and not g.cards %}<span class="rp-reports-subtitle">{{ r.subtitle }}</span>{% endif %}
             {% if g.cards %}<span class="rp-reports-when" title="{{ r.info }}">{{ r.when }}</span>{% endif %}

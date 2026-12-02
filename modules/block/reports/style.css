@@ -39,7 +39,7 @@ a.rp-reports-title:hover{text-decoration:underline}
 .rp-reports-tag{color:var(--rp-ink-faint)}
 .rp-reports-status{color:var(--rp-ink-soft)}
 .rp-reports-status::before,.rp-reports-subtitle::before{content:"·";margin-right:8px;color:var(--rp-ink-faint)}
-.rp-reports-subtitle{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.rp-reports-status,.rp-reports-subtitle{overflow:hidden;text-overflow:ellipsis;min-width:0}
 .rp-reports-label{flex:none;font-size:calc(11.5rem/17);line-height:1.5;padding:0 7px;border-radius:999px;text-decoration:none;white-space:nowrap}
 .rp-reports-label.is-open{background:var(--rp-warn-soft);color:var(--rp-warn)}
 .rp-reports-label.is-confluence{background:var(--rp-accent-soft);color:var(--rp-accent)}
