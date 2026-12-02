@@ -10,6 +10,7 @@ rapport is an Agent Skill plus a Python CLI, and this folder is both. `SKILL.md`
   - `render.py` nodes into HTML through module templates; assets, CSS/JS, the block index · `css.py` `url()` inlining, cascade layers · `build.py` parse, render, write
   - `serve.py` the review server · `routes.py` the routes of a module's `server.py` · `store.py` state files in `.rapport/`
   - `feedback.py` the feedback store and `rapport feedback` · `changes.py` the change bars · `brief.py`, `lint.py`, `modules_cmd.py` those commands · `util.py` errors, `did_you_mean`, `atomic_write`
+  - `history.py` the report's history (`.rapport/history/`, a git repo with the report folder as work tree): the snapshots and `rapport history`
   - `reports.py` finding reports and reading their state for `rapport list`, `rapport hub` and the `reports` block
   - `hub.py` `rapport hub`: start, stop, status, and the macOS login agent (`--install`, launchd)
   - `writinglog.py` the writing log (`[writing] log`) and `rapport writing log|digest|forget`; its playbook is `references/writing-digest.md`

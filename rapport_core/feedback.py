@@ -23,7 +23,7 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import writinglog
+from . import history, writinglog
 from .changes import round_for
 from .store import module_store
 from .util import NotFound, RapportError, bump_version, collapse_ws, read_state
@@ -591,6 +591,7 @@ def cli(args, report_dir: Path) -> int:
         items, version = store.resolve(args.ids, args.note)
         print(f"resolved {', '.join(i['id'] for i in items)} → v{version}")
         writinglog.resolved(report_dir, cfg, items, version)
+        history.resolved(report_dir, cfg, items, version, args.note)
         return 0
     if action == "reopen":
         data = store.load()

@@ -25,6 +25,7 @@ import difflib
 import json
 from pathlib import Path
 
+from . import history
 from .util import atomic_write, collapse_ws, short_hash, state_dir
 
 ROUNDS_FILE = "rounds.json"
@@ -119,6 +120,8 @@ def round_for(report_dir: Path, items: list[dict], blocks: dict, version) -> int
     rounds = {k: v for k, v in rounds.items() if k in keep}
     rounds[str(n)] = {"version": version, "blocks": outline(blocks)}
     atomic_write(_path(report_dir), json.dumps({"format": 1, "rounds": rounds}, ensure_ascii=False) + "\n")
+    if not open_rounds:
+        history.round_began(report_dir, n, version)     # on a thread: no commit under the store's lock
     return n
 
 

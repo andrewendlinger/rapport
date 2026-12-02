@@ -35,7 +35,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import ROOT
+from . import ROOT, history
 from . import config as config_mod
 from .build import build
 from .routes import Request, mount
@@ -492,6 +492,7 @@ def make_server(report_dir: Path, sets=None, port: int | None = None, pinned: bo
     url = f"http://{shown}:{port}/"
     app.allowed_hosts = {f"{h}:{port}" for h in ("127.0.0.1", "localhost", "[::1]", shown)}
     app.rebuild()
+    history.edited(report_dir, app.cfg or cfg, "serve")      # edits made since the last snapshot
     app.touch()                     # starting is use, however long the first build took
     app.watcher.files = app.files or app.watcher.files
     app.watcher.sig = signature(app.watcher.files)

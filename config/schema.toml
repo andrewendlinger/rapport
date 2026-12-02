@@ -51,6 +51,12 @@ type = "bool"
 default = false
 doc = "Commit the review state. The .rapport/ folder beside report.md ignores itself in git; on, its .gitignore lets feedback.json, state.json, rounds.json and modules/*.json (feedback, version history, the change bars' baselines and the state of modules with a server.py) through."
 
+# ── history: the report's snapshots (`rapport history`) ─────────────────
+[history.enabled]
+type = "bool"
+default = true
+doc = "Keep the report's history: a git repository in .rapport/history/ with a snapshot of its sources at init, at serve start and build when they changed, when a feedback round begins, at each resolve, restore and Confluence record, and at `rapport history save`. Needs git; never committed with the project."
+
 # ── layout: which layout modules fill which page region ──────────────────
 [layout.page]
 type = "string"

@@ -1,6 +1,6 @@
 # Where rapport keeps things
 
-The user config folder (and how to move it) and a report's review state. Settings and styling are in [config.md](config.md).
+The user config folder (and how to move it), a report's review state and its history. Settings and styling are in [config.md](config.md).
 
 ## Keeping your config elsewhere
 
@@ -28,11 +28,12 @@ A report's review state lives in `.rapport/` next to report.md:
 | file | holds |
 |---|---|
 | `feedback.json` | reader feedback. Each item's `status` is `open` (the agent's turn), `waiting` (the agent replied in its `thread`: the reader's turn) or `resolved`; a thread the reader resolved has `"resolution": {"by": "reader"}` and no version |
-| `state.json` | report version and resolve notes |
-| `blocks.json` | block index, rewritten by `build` and each `serve` rebuild (`lint` and `feedback add` build without writing it) |
+| `state.json` | report version and resolve notes (its `history` list is those notes, not the [history](#history) below) |
+| `blocks.json` | block index and the files the build read in the report folder, rewritten by `build` and each `serve` rebuild (`lint` and `feedback add` build without writing it) |
 | `rounds.json` | the blocks as they were when each feedback round began, for the change bars |
 | `modules/<name>.json` | the state of a module with a `server.py` (a sign-off, a poll); `rapport modules state <name>` reads it |
-| `server.json`, `server.log`, `feedback.lock`, `modules/<name>.lock` | review server (URL, pid, local token) and locking |
+| `history/` | the report's [history](#history), a git repository |
+| `server.json`, `server.log`, `feedback.lock`, `history.lock`, `modules/<name>.lock` | review server (URL, pid, local token) and locking |
 | `confluence/` | Confluence sync ([confluence.md](confluence.md)): `export.html` from `export confluence`; `base.html` and `page.json`, the page as last recorded, which `diff` and `prepare` compare against; `publish.html`/`publish.json` from `prepare`, until `record`. Never committed, even with `commit_feedback`: in another checkout, `prepare` has no base and says how to make one |
 
 The folder ignores itself: rapport keeps a `.gitignore` in it containing `*`, so `git add -A` skips it and a rebuild never dirties the tree. It's working data for one checkout: the block index churns, server.json holds a local token, and feedback is a conversation about a draft. The `.gitignore` starts with `# managed by rapport` and the build rewrites it to match the config. Replace that first line and rapport treats the file as yours and leaves it alone.
@@ -48,6 +49,48 @@ The `.gitignore` then lets `feedback.json`, `state.json`, `rounds.json`, module 
 
 - `git clean -fd` skips ignored files, so it keeps `.rapport/`; `git clean -fdx` and `-fdX` delete it, unresolved feedback included. With `commit_feedback = true`, `feedback.json`, `state.json`, `rounds.json`, module state and the `.gitignore` aren't ignored: until they're committed they're untracked, and `git clean -fd` deletes them.
 - Files committed before the folder ignored itself stay tracked. `build` and `lint` print a note for the user with the exact command, e.g. `git rm --cached reports/q3/.rapport/blocks.json reports/q3/.rapport/feedback.json`; it doesn't fail `lint`, since changing git state is the user's call. Once that's committed, collaborators' tracked copies are deleted on their next pull (they're recoverable from git history).
+
+## History
+
+Each report keeps a history of its sources: a git repository whose git dir is `.rapport/history/` and whose work tree is the report folder. Nothing named `.git` goes in the report folder, so a project repo keeps tracking `report.md` as before. Like the rest of `.rapport/`, the history belongs to one checkout and is never committed, not even with `commit_feedback`. Deleting `.rapport/` deletes it. It needs git; without it, rapport works as before and says once that it keeps no history. `[history] enabled = false` switches it off ([config.md](config.md#recipes)).
+
+**What is tracked:** the report's sources, never the whole folder (`report.md` may sit at a project's root): `report.md`, `rapport.toml` and `rapport-learned.toml` in the folder, `assets/`, `rapport-modules/` and `rapport-presets/`, and every file in the folder the last build read (an image outside `assets/`, a data file). Not `report.html`, not `.rapport/`, not dotfiles, and no file larger than `report.max_inline_mb`.
+
+**When:** one snapshot (a commit) per event. An event with nothing new still commits, as a marker.
+
+| kind | when |
+|---|---|
+| `create` | `rapport init` |
+| `start` | the first snapshot of a report that had no history: the report as it was then |
+| `edit` | `rapport serve` starting and `rapport build`, when the sources changed since the last snapshot; before a restore or `init --force`. Not serve's automatic rebuilds |
+| `round` | a feedback round begins (the reader's first comment while none is open): what the reader reviewed |
+| `resolve` | each `rapport feedback resolve`, after the version goes up |
+| `restore` | `rapport history restore`, after the version goes up |
+| `publish` | `rapport confluence record` |
+| `save` | `rapport history save -m "…"` |
+
+**Commands:**
+
+- `rapport history [-n N] [--json]`: the snapshots, newest first: rev, date, kind, version, subject, lines changed.
+- `rapport history show <ref>`: one snapshot's message and its change.
+- `rapport history diff [<ref> [<ref>]]`: between two snapshots, or from one (default: the last) to the report as it is now.
+- `rapport history restore <ref>`: the sources as they were then, as a new version (`state.json` notes "restored v3"), so the page's version matches its content. It rewrites nothing and loses nothing: changes since the last snapshot become an `edit` snapshot first, and the restore is a new snapshot that `restore` can undo. It never overwrites a file the history doesn't hold. Open feedback re-locates as after any edit.
+- `rapport history save -m "<message>"`: a checkpoint.
+
+A `<ref>` is `vN`, the snapshot that made version N: a `resolve` or a `restore` (the newest, if there are several). For a version nothing made, such as v1, it is the newest snapshot at that version. Or any git rev: a hash from the list, `HEAD~2`.
+
+**For tools (stable):** every commit's author is `rapport`, and its message ends in git trailers:
+
+| trailer | value |
+|---|---|
+| `Rapport-Kind` | one of the kinds above |
+| `Rapport-Version` | the report version at that point |
+| `Rapport-Round` | the feedback round, when one is known (several: comma-separated) |
+| `Rapport-Items` | the feedback items, comma-separated (`FB-3, FB-4`) |
+| `Rapport-Restored` | `restore`: the full hash of the snapshot brought back |
+| `Rapport-Page`, `Rapport-Page-Version` | `publish`: the Confluence page id and version |
+
+A `resolve` subject is `vN: <note>`, a `restore` one `vN: restored v3` (or `restored <short rev>`); its body has one entry per item: the id and actions, an indented `quote:`, `comment:` and the `thread:` if there is one. `rapport history --json` prints `{report, total, snapshots}`; each snapshot has `rev`, `short`, `date` (ISO 8601), `kind`, `version`, `round` (the highest, or null), `items`, `subject`, `body` (the message without subject and trailers), `added`, `removed`, `files` (the paths it changed) and `trailers`. To read the repository yourself: `git --git-dir=.rapport/history --work-tree=. log`, from the report folder.
 
 ## Writing log
 
