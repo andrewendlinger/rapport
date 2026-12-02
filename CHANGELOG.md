@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A click in the hub opens the last build:** the title or picture of a report that isn't serving opens its report.html read-only, in the report's own tab, without starting a server. The hub hands the file out itself, in a sandbox that keeps its scripts away from the hub, with a chip saying it is a read-only copy. Serve then turns that tab into the served page.
+- **Better hub buttons:** Serve is a filled button with a play glyph, Stop an outline, Folder an icon with a tooltip. They have a focus ring, can be reached with Tab, respect reduced motion, and use the theme's tokens, so they suit every theme, light and dark.
+- **Stars in the hub:** star a report to keep it in a Starred group at the top, always open, with the star filled and always visible. Stars are kept in the hub page's own state, not in the report, so a work repo stays clean; `rapport list` shows starred reports first (★) and `--json` has `starred`.
+- **A label for replies:** a report with agent replies waiting for you shows "1 reply" in the hub, apart from "N open". `rapport list` and `--json` (`waiting_feedback`) count them too.
+- **Modules:** a `server.py` route can return `req.Response(body, content_type, status, headers)` for a page or a file instead of JSON.
 - **Hub thumbnails without a browser:** a report without figures shows a miniature of its page, drawn from its title, subtitle and headings, instead of a headless Chrome screenshot. It is the same every time, follows the theme and dark mode, and needs no tool. The `[modules.reports] screenshots` and `browser` settings are gone.
 - **A lighter hub:** large figure thumbnails (photos, scans) are WebP when `cwebp` or an ImageMagick with WebP is installed; diagrams and other small ones stay PNG. The served page leaves out the pictures of This month and Older until you open them, and no longer rebuilds each time a listed report's page does. On one machine with 52 reports, the page went from 4.4 MB to 0.6 MB.
 - **A long status in the hub** is cut short with … (the whole text on hover) instead of running over the date.
