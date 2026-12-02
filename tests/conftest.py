@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from rapport_core import config as config_mod  # noqa: E402
-from rapport_core import history  # noqa: E402
+from rapport_core import history, serve  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -27,7 +27,17 @@ def isolated_home(tmp_path, monkeypatch):
     # for a keychain, and they're slow. Tests that want them opt back in (test_diagrams.real_cache).
     monkeypatch.setenv("RAPPORT_TOOLS", "off")
     config_mod.start_cwd.cache_clear()          # tests chdir: each one starts afresh
+    apps, init = [], serve.App.__init__
+
+    def tracked(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        apps.append(self)
+    monkeypatch.setattr(serve.App, "__init__", tracked)
     yield home
+    # a review server's watcher thread outlives its test unless stopped: in a later test it would
+    # rebuild against a restored environment and print into that test's captured output
+    for app in apps:
+        app.stopped.set()
     # a feedback round's snapshot runs on a thread of its own (history.round_began): let it finish
     # in this test, not while the environment is being restored or during the next test
     history.wait()

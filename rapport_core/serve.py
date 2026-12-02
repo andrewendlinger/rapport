@@ -175,6 +175,7 @@ class App:
         self.routes: dict = {}              # module name → its Router, from the last successful build
         self.files: list[Path] = []
         self.watcher = Watcher(self._rebuild_files, fallback_files(report_dir))
+        self.stopped = threading.Event()    # set: watch() returns (a server shutting down, a test ending)
         self.allowed_hosts: set[str] = set()
         self.active = time.time()           # last use: an edit of the report, a page load, a write (idle_stop)
         self.wanted_port = 0
@@ -236,8 +237,7 @@ class App:
         return self.files
 
     def watch(self, interval: float) -> None:
-        while True:
-            time.sleep(interval)
+        while not self.stopped.wait(interval):
             try:
                 self.watcher.tick()
             except Exception:  # noqa: BLE001
