@@ -67,6 +67,7 @@ a.rp-reports-label.is-confluence:hover{text-decoration:underline}
 .rp-reports-thumb{flex:none;display:block;width:64px;height:42px;overflow:hidden;border-radius:calc(var(--rp-radius) * .75);
   border:1px solid var(--rp-line);background:var(--rp-surface)}
 .rp-reports-thumb img{display:block;width:100%;height:100%;object-fit:cover;object-position:top left}
+.rp-reports-thumb img[data-later]{visibility:hidden}
 .rp-reports-tile{display:flex;width:100%;height:100%;align-items:center;justify-content:center;font-weight:700;
   font-size:calc(13rem/17);letter-spacing:.04em}
 .rp-reports-tile.is-c0{background:var(--rp-accent-soft);color:var(--rp-accent)}
@@ -74,6 +75,18 @@ a.rp-reports-label.is-confluence:hover{text-decoration:underline}
 .rp-reports-tile.is-c2{background:var(--rp-warn-soft);color:var(--rp-warn)}
 .rp-reports-tile.is-c3{background:var(--rp-violet-soft);color:var(--rp-violet)}
 .rp-reports-tile.is-c4{background:var(--rp-danger-soft);color:var(--rp-danger)}
+
+/* a report without figures: a miniature of its page from its headings; sizes follow the box's width */
+.rp-reports-thumb{container-type:inline-size}
+.rp-reports-mini{display:flex;flex-direction:column;height:100%;padding:6cqw 7cqw 0;overflow:hidden;
+  font-size:3.9cqw;line-height:1.55;color:var(--rp-ink-soft);text-align:left;
+  -webkit-mask-image:linear-gradient(black 70%,transparent 98%);mask-image:linear-gradient(black 70%,transparent 98%)}
+.rp-reports-mini>b{flex:none;font-size:5.8cqw;line-height:1.2;font-weight:700;color:var(--rp-ink);
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.rp-reports-mini-sub{flex:none;margin-top:1.5cqw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rp-reports-mini-toc{flex:none;margin-top:3.5cqw;padding-top:2.5cqw;border-top:1px solid var(--rp-line)}
+.rp-reports-mini-toc>span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rp-reports-mini-toc>.is-l2{padding-left:3.5cqw;color:var(--rp-ink-faint)}
 
 .rp-reports-list.is-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(13.5em,1fr));gap:14px;padding:10px 0 4px}
 .rp-reports-row.is-card{position:relative;flex-direction:column;align-items:stretch;gap:0;padding:0;overflow:hidden;

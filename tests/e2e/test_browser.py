@@ -886,6 +886,40 @@ def test_reports_hub_filters_serves_and_stops(report, isolated_home, page):
         httpd.server_close()
 
 
+def test_reports_hub_fetches_closed_groups_thumbnails_when_opened(report, isolated_home, page):
+    """An old report's figure isn't in the served page until its group opens; a report without
+    figures shows a miniature of its headings."""
+    import base64
+    work = isolated_home / "work" / "proj" / "reports"
+    old, plain = work / "old", work / "plain"
+    for d, body in ((old, "Text.\n"), (plain, "## Setup\n\n## Results\n")):
+        d.mkdir(parents=True)
+        (d / "report.md").write_text(f'+++\ntitle = "{d.name}"\n+++\n{body}', encoding="utf-8")
+        (d / ".rapport").mkdir()
+    (old / "report.html").write_text('<main id="rp-content"><img src="data:image/gif;base64,'
+                                     + base64.b64encode(GIF * 40).decode() + '"></main>', encoding="utf-8")
+    then = time.time() - 60 * 86400
+    os.utime(old / "report.md", (then, then))
+    (isolated_home / ".config" / "rapport").mkdir(parents=True, exist_ok=True)
+    (isolated_home / ".config" / "rapport" / "config.toml").write_text(
+        '[hub]\nroots = ["~/work"]\n\n[serve]\nport = 0\n', encoding="utf-8")
+    hub = report("+++\n[modules.feedback]\nenabled = false\n[modules.reports]\nenabled = true\n+++\n"
+                 "::: reports\n:::\n", name="hub")
+    httpd, app, url, cfg = make_server(hub, port=0, pinned=True)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        page.goto(url)
+        assert page.locator(".rp-reports-mini .is-l1", has_text="Results").count() == 1
+        img = page.locator(".rp-reports-group.is-older img")
+        assert img.get_attribute("src") is None and img.get_attribute("data-later") == ""
+        page.locator(".rp-reports-group.is-older > summary").click()
+        page.wait_for_function("!document.querySelector('.rp-reports-group.is-older img').hasAttribute('data-later')")
+        assert img.get_attribute("src").startswith("data:image/gif;base64,") and img.is_visible()
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
 def test_hub_says_how_to_keep_it_in_a_tab_not_in_its_app(report, isolated_home, page, browser, tmp_path):
     """The hint on the hub's page: shown in a browser tab until dismissed, never in an app
     window (Chrome's --app, display-mode: standalone, as an installed web app)."""

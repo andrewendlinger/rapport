@@ -27,19 +27,9 @@ doc = "Groups shown as cards with a large thumbnail; the others are a list with 
 [config.thumbnails]
 type = "bool"
 default = true
-doc = "Show a thumbnail per report: the figure its front matter names as `thumbnail` (an image file, or text from the figure's source line such as its caption), else the first figure in its report.html, else a screenshot of the page (`screenshots`), else a tile with the project's initials."
+doc = "Show a thumbnail per report: the figure its front matter names as `thumbnail` (an image file, or text from the figure's source line such as its caption), else the first figure in its report.html, else a miniature of its page drawn from its headings, else a tile with the project's initials. Figures are shrunk with sips or ImageMagick, and large ones made WebP with cwebp or ImageMagick when either is installed."
 
 [config.thumbnail_px]
 type = "int"
 default = 480
 doc = "Longest side of a thumbnail in pixels, when a local tool (sips, ImageMagick) can shrink it."
-
-[config.screenshots]
-type = "bool"
-default = true
-doc = "For a report without figures, a screenshot of the top of its page (needs Chrome, Chromium or Edge; about 2 s per report, then cached). false: the initials tile."
-
-[config.browser]
-type = "string"
-default = ""
-doc = "The browser for screenshots, a command or path; empty: Chrome, Chromium or Edge, wherever found."

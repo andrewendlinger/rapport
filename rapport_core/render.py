@@ -273,6 +273,11 @@ class Context:
     def report_dir(self) -> Path:
         return self._r.report_dir
 
+    @property
+    def served(self) -> bool:
+        """True for the page `rapport serve` sends, false for the report.html a build writes."""
+        return self._r.serve
+
     def tool(self, command: str) -> str | None:
         """Path of a command on PATH (or given as a path), or None if it isn't installed."""
         return external.tool(command)

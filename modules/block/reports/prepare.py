@@ -1,29 +1,26 @@
 """The rows come from rapport_core.reports, the same as `rapport list`, grouped by when each
-report was last active. A served page watches every listed report's files, so it rebuilds
-(and reloads) when one is edited, served, stopped, commented on or published.
+report was last active. A served page watches every listed report's source and state, so it
+rebuilds (and reloads) when one is edited, served, stopped, commented on or published.
 
 Thumbnails, in order: the figure the report's `thumbnail` front matter names (an image file, or
 text from the figure's source line), the first figure in its report.html (every image there is
-already a data: URI), a screenshot of the page's top (headless Chrome or Chromium), a tile
-with the project's initials. Shrunk with a local tool (sips on macOS, ImageMagick elsewhere)
-and cached on the files' mtimes and sizes, so only a changed report is looked at again.
-Screenshots run a few at once within a time budget per build, so the first build of a hub
-stays quick; reports left over show their tile until a later build."""
+already a data: URI), a miniature of its page drawn from its headings, a tile with the project's
+initials. Figures are shrunk with a local tool (sips on macOS, ImageMagick elsewhere), kept as PNG
+while that is small and else made WebP, and cached on the files' mtimes and sizes, so only a
+changed report is looked at again. The served page leaves out the figures of the groups that
+start closed; its script fetches them (`/thumbs`) when one opens."""
 import base64
 import hashlib
 import json
-import os
 import re
-import signal
-import subprocess
 import tempfile
-import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime
+from datetime import datetime
 from pathlib import Path
 
 from rapport_core import reports
-from rapport_core.util import BLOCKS_FILE, deep_get, state_dir
+from rapport_core.config import split_front_matter
+from rapport_core.util import BLOCKS_FILE, RapportError, deep_get, state_dir
 
 # (id, label, newer than this many days, open at first)
 GROUPS = [("today", "Today", 1, True), ("week", "This week", 7, True), ("month", "This month", 31, False),
@@ -62,23 +59,13 @@ TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif
 MIN_BYTES = 1500            # smaller: an icon, not a figure
 RAW_MAX = 160_000           # a raster image used as it is when no tool can shrink it
 SVG_MAX = 400_000
+# A shrunk figure stays PNG up to this size: diagrams, plots and text compress well and stay
+# crisp. Larger ones (photos, scans, dense collages) become WebP at this quality, the same to the
+# eye at thumbnail size and about a fifth of the bytes.
+PNG_MAX = 40_000
+WEBP_QUALITY = 85
 TILES = 5                   # tile colours (style.css: .is-c0 … .is-c4)
-# for a page without figures: a screenshot of its top, taller than a card shows (it crops from the top)
-BROWSERS = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            "/Applications/Chromium.app/Contents/MacOS/Chromium",
-            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-            "google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge"]
-SHOT_ARGS = ["--headless=new", "--disable-gpu", "--hide-scrollbars", "--force-device-scale-factor=1",
-             "--virtual-time-budget=1500", "--window-size=800,660", "--no-first-run", "--disable-extensions",
-             "--use-mock-keychain", "--password-store=basic",       # never the macOS keychain
-             "--host-resolver-rules=MAP * ~NOTFOUND"]                # reports are self-contained: no network
-SHOT_TIMEOUT = 15           # seconds for one screenshot
-SHOT_BUDGET = 10            # seconds of screenshots per build (in parallel); the rest come on later builds
-WORKERS = 4
-
-
-class NotYet(Exception):
-    """No thumbnail this build, and nothing to cache: a screenshot that waits for a later build."""
+WORKERS = 4                 # figures shrunk at once, on a hub's first build
 
 
 def first_image(html: bytes, start: int | None = None, end: int | None = None):
@@ -125,51 +112,16 @@ def named_figure(d: Path, value: str, html: bytes | None):
     return None
 
 
-def browser(ctx):
-    configured = ctx.module("reports").get("browser")
-    return next((p for p in map(ctx.tool, [configured] if configured else BROWSERS) if p), None)
-
-
-def screenshot(exe: str, page: Path, timeout: float = SHOT_TIMEOUT):
-    """("image/png", bytes) of the top of the page, or None."""
-    with tempfile.TemporaryDirectory(prefix="rapport-shot-", ignore_cleanup_errors=True) as tmp:
-        out = Path(tmp) / "shot.png"
-        # headless Chrome started from a server may not exit after writing the screenshot,
-        # so wait for the file instead, then end its whole process group
-        try:
-            proc = subprocess.Popen([exe, *SHOT_ARGS, f"--user-data-dir={tmp}/profile", f"--screenshot={out}",
-                                     page.as_uri()], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL, start_new_session=True)
-        except OSError:
-            return None
-        try:
-            deadline, size = time.time() + timeout, -1
-            while time.time() < deadline:
-                now = out.stat().st_size if out.is_file() else -1
-                if now > 0 and now == size:         # written, and no longer growing
-                    break
-                if proc.poll() is not None and now <= 0:
-                    break
-                size = now
-                time.sleep(0.2)
-        finally:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:
-                pass
-            proc.wait()
-        try:
-            data = out.read_bytes()
-        except OSError:
-            return None
-        return ("image/png", data) if data else None
+def _magick(ctx):
+    return ctx.tool("magick") or ctx.tool("convert")
 
 
 def shrink(ctx, mime: str, data: bytes, px: int):
-    """A smaller PNG, the image as it is (an SVG, or a small raster), or None."""
+    """The figure at thumbnail size (compact()), the image as it is (an SVG, or a small raster
+    when no tool can shrink it), or None."""
     if mime == "image/svg+xml":
         return (mime, data) if len(data) <= SVG_MAX else None
-    sips, magick = ctx.tool("sips"), ctx.tool("magick") or ctx.tool("convert")
+    sips, magick = ctx.tool("sips"), _magick(ctx)
     if sips or magick:
         with tempfile.TemporaryDirectory(prefix="rapport-thumb-", ignore_cleanup_errors=True) as tmp:
             src, out = Path(tmp) / ("in" + next((k for k, v in TYPES.items() if v == mime), "")), Path(tmp) / "out.png"
@@ -179,10 +131,30 @@ def shrink(ctx, mime: str, data: bytes, px: int):
                     ctx.run([sips, "-Z", str(px), "-s", "format", "png", str(src), "--out", str(out)])
                 else:
                     ctx.run([magick, f"{src}[0]", "-thumbnail", f"{px}x{px}>", str(out)])
-                return "image/png", out.read_bytes()
+                return compact(ctx, out.read_bytes())
             except (ValueError, OSError):
                 pass
     return (mime, data) if len(data) <= RAW_MAX else None
+
+
+def compact(ctx, png: bytes):
+    """(mime, bytes): the PNG while it is small (PNG_MAX), else WebP when that is smaller. Without
+    a WebP encoder (cwebp, or ImageMagick built with WebP) the PNG: larger, never worse."""
+    cwebp, magick = ctx.tool("cwebp"), _magick(ctx)
+    if len(png) <= PNG_MAX or not (cwebp or magick):
+        return "image/png", png
+    with tempfile.TemporaryDirectory(prefix="rapport-thumb-", ignore_cleanup_errors=True) as tmp:
+        src, out = Path(tmp) / "in.png", Path(tmp) / "out.webp"
+        src.write_bytes(png)
+        try:
+            if cwebp:       # sharp_yuv: crisp coloured edges, as on lines and text
+                ctx.run([cwebp, "-quiet", "-q", str(WEBP_QUALITY), "-m", "6", "-sharp_yuv", str(src), "-o", str(out)])
+            else:
+                ctx.run([magick, str(src), "-quality", str(WEBP_QUALITY), "-define", "webp:method=6", str(out)])
+            webp = out.read_bytes()
+        except (ValueError, OSError):
+            return "image/png", png
+    return ("image/webp", webp) if 0 < len(webp) < len(png) else ("image/png", png)
 
 
 def _stamp(p: Path) -> str:
@@ -193,25 +165,15 @@ def _stamp(p: Path) -> str:
         return "-"
 
 
-def thumbnail(ctx, r: dict, deadline: float) -> tuple[str, str, bool]:
-    """(data: URI or "" for the initials tile, a problem with the front matter's `thumbnail`,
-    whether a later build may still find one).
-    Cached on the files it comes from. A screenshot is taken only before `deadline`; one that
-    failed is retried the next day, not on every build."""
-    cfg = ctx.module("reports")
+def thumbnail(ctx, r: dict) -> tuple[str, str]:
+    """(data: URI of the report's figure, or "" for none; a problem with the front matter's
+    `thumbnail`). Cached on the files it comes from and the tools that shrink it."""
     d = Path(r["dir"])
     page = d / reports.OUTPUT
-    value, px = r["thumbnail"], cfg.get("thumbnail_px", 480)
-    exe = browser(ctx) if cfg.get("screenshots", True) else None
-    tools = "|".join(str(ctx.tool(t)) for t in ("sips", "magick", "convert")) + f"|{exe}"
-    key = "\0".join(["reports-thumb-3", str(d), value, _stamp(page), _stamp(state_dir(d) / BLOCKS_FILE),
+    value, px = r["thumbnail"], ctx.module("reports").get("thumbnail_px", 480)
+    tools = "|".join(str(ctx.tool(t)) for t in ("sips", "magick", "convert", "cwebp"))
+    key = "\0".join(["reports-thumb-4", str(d), value, _stamp(page), _stamp(state_dir(d) / BLOCKS_FILE),
                      _stamp(d / value) if value else "", str(px), tools])
-
-    def shot() -> bytes:
-        if time.time() > deadline:
-            raise NotYet
-        found = screenshot(exe, page)
-        return found[1] if found else b""
 
     def produce() -> bytes:
         try:
@@ -225,21 +187,49 @@ def thumbnail(ctx, r: dict, deadline: float) -> tuple[str, str, bool]:
                 note = f"thumbnail {value!r} names no image file or figure in it"
         if not found and html is not None:
             found = first_image(html)
-        if not found and html is not None and exe:
-            png = ctx.cached(f"{key}\0shot\0{date.today()}", shot)     # a failure (b"") is kept for the day
-            if not png:
-                raise NotYet
-            found = ("image/png", png)
         small = shrink(ctx, *found, px) if found else None
         head = f"{small[0] if small else ''}\n{note}\n".encode()
         return head + (small[1] if small else b"")
 
-    try:
-        mime, note, data = ctx.cached(key, produce).split(b"\n", 2)
-    except NotYet:
-        return "", "", time.time() > deadline
+    mime, note, data = ctx.cached(key, produce).split(b"\n", 2)
     uri = f"data:{mime.decode()};base64,{base64.b64encode(data).decode()}" if mime else ""
-    return uri, note.decode(), False
+    return uri, note.decode()
+
+
+# ── the miniature of a report without figures ─────────────────────────────── #
+FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+HEADING_RE = re.compile(r"^ {0,3}(#{1,4})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
+ATTRS_RE = re.compile(r"\s*\{[^{}]*\}\s*$")         # {#id .class}
+LINK_RE = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+MARKS_RE = re.compile(r"[*_`]+")
+OUTLINE_MAX = 12
+
+
+def outline(source: Path, title: str = "") -> list[dict]:
+    """The report's section headings, two levels deep, as plain text (`level` 1 or 2, `text`).
+    Read from the source, not report.html, so a report never built has them too. A heading that
+    repeats the title (a leading `# Title`) is left out."""
+    try:
+        text = source.read_text(encoding="utf-8")
+        _, body, _ = split_front_matter(text)
+    except (OSError, RapportError):
+        return []
+    found, fence = [], None
+    for line in body.split("\n"):
+        m = FENCE_RE.match(line)
+        if m and (fence is None or (m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence)
+                                    and not m.group(2).strip())):
+            fence = m.group(1) if fence is None else None
+            continue
+        h = None if fence else HEADING_RE.match(line)
+        if h:
+            words = MARKS_RE.sub("", LINK_RE.sub(r"\1", ATTRS_RE.sub("", h.group(2)))).strip()
+            if words and not (len(h.group(1)) == 1 and words == title):
+                found.append((len(h.group(1)), words))
+    if not found:
+        return []
+    top = min(level for level, _ in found)
+    return [{"level": level - top + 1, "text": words} for level, words in found if level <= top + 1][:OUTLINE_MAX]
 
 
 def initials(project: str) -> str:
@@ -259,11 +249,11 @@ def rows(ctx, watch=True, thumbs=True):
     found = reports.collect(roots, exclude + [str(ctx.report_dir)], deep_get(cfg, "confluence.site", "") or "",
                             cache=True)
     thumbs = thumbs and mod.get("thumbnails", True)
-    deadline = time.time() + SHOT_BUDGET
-    with ThreadPoolExecutor(WORKERS) as pool:       # screenshots take seconds each: a few at once
-        pics = list(pool.map(lambda r: thumbnail(ctx, r, deadline), found)) if thumbs else [("", "", False)] * len(found)
-    for r, (pic, note, pending) in zip(found, pics):
-        r["thumb"], r["thumb_pending"] = pic, pending
+    with ThreadPoolExecutor(WORKERS) as pool:       # shrinking takes a moment per figure, the first time
+        pics = list(pool.map(lambda r: thumbnail(ctx, r), found)) if thumbs else [("", "")] * len(found)
+    for r, (pic, note) in zip(found, pics):
+        r["thumb"], r["thumb_later"] = pic, False
+        r["outline"] = outline(reports.source_of(Path(r["dir"])), r["title"]) if thumbs and not pic else []
         if note:
             ctx.warn(f"{r['where']}: {note}; showing another picture")
         r["when"] = _when(r["active"], now)
@@ -297,12 +287,25 @@ def groups(found, cards=()):
     return out
 
 
+def hold_closed(ctx, found_groups) -> None:
+    """On the served page, the figures of the groups that start closed stay out of the page: most
+    reports are in them, and most visits never open them. The page's /thumbs route hands them
+    out when one opens. report.html keeps them all, so it stays a complete file."""
+    held = {}
+    if ctx.served:
+        for g in found_groups:
+            for r in g["rows"] if not g["open"] else ():
+                if r["thumb"]:
+                    held[r["dir"]], r["thumb_later"] = r["thumb"], True
+        reports.HELD[str(Path(ctx.report_dir).resolve())] = held
+
+
 def keep_hint(ctx):
     """On the hub's own page: how to keep it at hand (an installed web app, a bookmark) and, on
     macOS without the login agent, how to keep it running. The script shows it only on a served
     page in a browser tab, until dismissed; an installed app window never shows it."""
-    hub_dir_from = getattr(reports, "hub_dir_from", None)   # a hub running since before an upgrade: no hint
-    if not hub_dir_from or Path(ctx.report_dir).resolve() != hub_dir_from(deep_get(ctx.config, "hub.dir", "") or "").resolve():
+    hub_dir = reports.hub_dir_from(deep_get(ctx.config, "hub.dir", "") or "")
+    if Path(ctx.report_dir).resolve() != hub_dir.resolve():
         return None
     from rapport_core import hub
     return {"install": hub.macos() and not hub.installed()}
@@ -310,8 +313,9 @@ def keep_hint(ctx):
 
 def prepare(node, ctx):
     found = rows(ctx)
-    return {"rows": found, "groups": groups(found, ctx.module("reports").get("cards", [])),
-            "pending": any(r["thumb_pending"] for r in found), "keep": keep_hint(ctx)}
+    found_groups = groups(found, ctx.module("reports").get("cards", []))
+    hold_closed(ctx, found_groups)
+    return {"rows": found, "groups": found_groups, "keep": keep_hint(ctx)}
 
 
 def confluence(node, ctx, cf):

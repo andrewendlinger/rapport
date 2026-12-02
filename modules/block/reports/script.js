@@ -126,9 +126,29 @@ Rapport.module("reports", {
     }
 
     if (served) el.classList.add("is-live");
-    if (served && el.hasAttribute("data-pending")) {      // screenshots left over: build again for them
-      setTimeout(function () { Rapport.api("reports", "/refresh", { body: {} }).then(null, function () {}); }, 1500);
+
+    // the thumbnails of groups that start closed aren't in the served page: fetched once one opens
+    var later = el.querySelectorAll("img[data-later]"), fetched = false;
+    function fill() {
+      if (fetched || !served || !later.length) return;
+      var wanted = false;
+      for (var i = 0; i < later.length && !wanted; i++) {
+        var group = later[i].closest(".rp-reports-group");
+        wanted = !!group && group.open && !group.hidden;
+      }
+      if (!wanted) return;
+      fetched = true;
+      Rapport.api("reports", "/thumbs").then(function (res) {
+        for (var j = 0; j < later.length; j++) {
+          var src = res && res[later[j].closest(".rp-reports-row").getAttribute("data-dir")];
+          if (src) {
+            later[j].src = src;
+            later[j].removeAttribute("data-later");
+          }
+        }
+      }, function () { fetched = false; });      // the next opening asks again
     }
+    el.addEventListener("toggle", fill, true);    // toggle doesn't bubble: caught on the way down
     Rapport.busy(function () { return pending > 0; });
     input.value = load(FILTER) || "";
     input.addEventListener("input", apply);
@@ -153,5 +173,6 @@ Rapport.module("reports", {
       if (served) act(t);
     });
     apply();
+    fill();
   }
 });

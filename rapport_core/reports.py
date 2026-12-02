@@ -262,12 +262,19 @@ def listed(cfg, page_dir: Path | None = None) -> list[Path]:
 
 
 def watch_files(report_dir: Path) -> list[Path]:
-    """The files whose change alters a report's row (a page that lists it rebuilds on them):
-    report.html too, where its thumbnail comes from. Not server.log: a running server writes
-    it on every build."""
+    """The files whose change alters a report's row (a page that lists it rebuilds on them). Not
+    report.html, where its thumbnail comes from: a served report rewrites it on each of its own
+    builds, and the next build of the page looks at it again anyway. Nor server.log: a running
+    server writes it on every build."""
     state = state_dir(report_dir)
-    return [source_of(Path(report_dir)), Path(report_dir) / OUTPUT, state / "server.json", state / "state.json", state / "feedback.json",
+    return [source_of(Path(report_dir)), state / "server.json", state / "state.json", state / "feedback.json",
             state / "confluence" / "page.json"]
+
+
+# The thumbnails a served page left out (the `reports` module's groups that start closed), for
+# its /thumbs route: page folder → {report folder: data: URI}. Kept here, in the server's process,
+# because the module's prepare.py and server.py are loaded apart and share only rapport_core.
+HELD: dict[str, dict[str, str]] = {}
 
 
 # ── `rapport list` ─────────────────────────────────────────────────────────── #

@@ -247,7 +247,7 @@ def test_thumbnails_first_figure_front_matter_or_tile(tree):
     assert "data:image/svg+xml;base64," in html                            # the front matter's choice
     assert 'rp-reports-tile is-c' in html and ">BE</span>" in html         # beta has none: its initials
     assert "rp-reports-list is-cards" in html                              # recent groups are cards
-    assert str(a / "report.html") in {str(p) for p in res.assets}          # a rebuilt report updates it
+    assert str(a / "report.html") not in {str(p) for p in res.assets}      # its builds don't rebuild the hub
 
 
 def test_thumbnail_names_a_figure_by_its_source_line(isolated_home):
@@ -301,40 +301,69 @@ def test_named_figure_stays_inside_the_matched_block(isolated_home):
     assert prep.named_figure(d, "../outside.png", html) is None         # only files in the report folder
 
 
-FAKE_BROWSER = """#!/bin/sh
-for a in "$@"; do case "$a" in --screenshot=*) out="${a#--screenshot=}";; esac; done
-[ -n "$WRITE" ] && printf '\\211PNG fake screenshot bytes %0500d' 0 > "$out"
-exec sleep 60
+def test_outline_takes_two_levels_of_headings_outside_code(isolated_home):
+    prep = _prepare()
+    d = make(isolated_home, "work/r", 'title = "Run"', "# Run\n\n## Results {#res}\n\n```md\n## not a heading\n```\n\n"
+             "### By *slice*\n\n#### Too deep\n\n## See [the log](log.md)\n")
+    assert prep.outline(d / "report.md", "Run") == [{"level": 1, "text": "Results"}, {"level": 2, "text": "By slice"},
+                                                    {"level": 1, "text": "See the log"}]
+    e = make(isolated_home, "work/e", body="# Notes\n\n# One\n\n## Two\n")     # no title: # sections are the top
+    assert [h["text"] for h in prep.outline(e / "report.md", "Notes")] == ["One", "Two"]
+    assert prep.outline(isolated_home / "missing.md") == []
+
+
+FAKE_CWEBP = """#!/bin/sh
+while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done
+printf 'RIFF small webp' > "$out"
 """
 
 
-def test_screenshot_waits_for_the_file_then_ends_the_browser(tmp_path, monkeypatch):
+def test_large_figures_become_webp_small_ones_stay_png(tmp_path, monkeypatch):
+    from rapport_core import external
     prep = _prepare()
-    exe = write(tmp_path / "browser", FAKE_BROWSER)
-    exe.chmod(0o755)
-    page = write(tmp_path / "report.html", "<p>x</p>")
-    monkeypatch.setenv("WRITE", "1")
-    t = time.time()
-    shot = prep.screenshot(str(exe), page, timeout=10)
-    assert shot and shot[0] == "image/png" and shot[1].startswith(b"\x89PNG") and time.time() - t < 5
-    monkeypatch.delenv("WRITE")
-    t = time.time()
-    assert prep.screenshot(str(exe), page, timeout=1) is None and time.time() - t < 3
-
-
-def test_hub_screenshots_a_report_without_figures(tree, monkeypatch):
-    home, a, b, c = tree
     monkeypatch.delenv("RAPPORT_TOOLS", raising=False)
-    monkeypatch.setenv("WRITE", "1")
-    exe = write(home / "bin/browser", FAKE_BROWSER)
-    exe.chmod(0o755)
-    write(home / ".config/rapport/config.toml", f'[hub]\nroots = ["~/work"]\n\n[modules.reports]\nbrowser = "{exe}"\n'
-                                                f'thumbnails = true\n')
-    (a / "report.html").write_text('<main id="rp-content"><p>text only</p></main>', encoding="utf-8")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    small, large = b"\x89PNG" + b"0" * 1000, b"\x89PNG" + b"0" * (prep.PNG_MAX + 1)
+    assert prep.compact(external, large) == ("image/png", large)             # no encoder: the PNG, never worse
+    write(tmp_path / "cwebp", FAKE_CWEBP).chmod(0o755)
+    assert prep.compact(external, small) == ("image/png", small)             # line art stays lossless
+    assert prep.compact(external, large) == ("image/webp", b"RIFF small webp")
+
+
+def test_report_without_figures_gets_a_miniature_of_its_headings(tree):
+    home, a, b, c = tree
+    write(home / ".config/rapport/config.toml", '[hub]\nroots = ["~/work"]\n')
+    (a / "report.md").write_text('+++\ntitle = "First"\nsubtitle = "Belt runs"\n+++\n## Setup\n\n## Results\n',
+                                 encoding="utf-8")
     hub = make(home, "hub", HUB, "::: reports\n:::\n")
     assert build(hub).ok
     html = (hub / "report.html").read_text()
-    assert html.count('<img src="data:image/') == 1 and 'data-pending="1"' not in html   # a: screenshot; b, c: tiles
+    mini = html[html.index('class="rp-reports-mini"'):]
+    assert mini.index("Belt runs") < mini.index('class="is-l1">Setup<') < mini.index("Results")
+    assert ">WO</span>" in html                         # gamma (project "work"): no headings, its initials
+
+
+def test_served_page_holds_back_closed_groups_thumbnails(tree):
+    import base64
+    home, a, b, c = tree
+    write(home / ".config/rapport/config.toml", '[hub]\nroots = ["~/work"]\n\n[serve]\nport = 0\n')
+    png = b"\x89PNG" + b"1" * 3000
+    for d, days in ((a, 40), (c, 0)):               # a: Older, closed; c: Today, open
+        (d / "report.html").write_text(f'<main id="rp-content"><img src="data:image/png;base64,'
+                                       f'{base64.b64encode(png).decode()}"></main>', encoding="utf-8")
+        set_mtime(d, time.time() - days * 86400)
+    hub = make(home, "hub", HUB, "::: reports\n:::\n")
+    httpd, app, url, cfg = make_server(hub, port=0, pinned=True)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        page = req(url)[1]
+        assert page.count(base64.b64encode(png).decode()) == 1 and page.count("<img alt=\"\" data-later>") == 1
+        assert (hub / "report.html").read_text().count(base64.b64encode(png).decode()) == 2   # the file has all
+        code, held = req(url + "api/m/reports/thumbs")
+        assert code == 200 and set(held) == {str(a)} and base64.b64encode(png).decode() in held[str(a)]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
 
 
 def test_reveal_shows_the_folder_and_routes_skip_the_page_itself(tree, monkeypatch):

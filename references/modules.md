@@ -154,6 +154,7 @@ Jinja2 with autoescape on. The renderer injects `data-rp-id`, `data-rp-module`, 
 | `ctx.file(src)` | a local file's `Path` (relative to the report; watched by `serve`); raises for remote or missing files |
 | `ctx.watch(path)` | rebuild the served page when this file changes, though it lies outside the report (or doesn't exist yet): for modules that show data kept elsewhere, as `reports` does |
 | `ctx.report_dir` | the report folder, a `Path` |
+| `ctx.served` | true while rendering the page `rapport serve` sends, false for the report.html a build writes: what only the served page leaves out, as `reports` does with the pictures of closed groups (it hands them out through its `server.py`) |
 | `ctx.tool(command)`, `ctx.run(argv, input=…, env=…)`, `ctx.cached(key, produce)` | find a local program (None if missing, or when `RAPPORT_TOOLS=off`), run it, cache its output across builds (`~/.cache/rapport/render`) |
 | `ctx.warn(message)` | a build warning on the current block's line, e.g. "tool missing, showing the source" |
 | `today`, `generator` | build date, rapport version |

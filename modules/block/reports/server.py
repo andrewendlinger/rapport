@@ -1,7 +1,8 @@
 """reports: act on a listed report from the page. Only folders the page lists (under
 [hub] roots) are accepted, so the token-guarded page can't be turned on anything else.
 Serving and stopping write that report's server.json, which the page watches: it
-rebuilds and reloads with the new state. Nothing is kept in this module's store."""
+rebuilds and reloads with the new state. Nothing is kept in this module's store; the
+thumbnails the page leaves out wait in the server's memory (reports.HELD)."""
 import os
 import subprocess
 import sys
@@ -14,6 +15,7 @@ def routes(r):
     r.post("/stop", stop_report)        # body: {"dir": …}
     r.post("/reveal", reveal)           # body: {"dir": …}: open the folder in the file manager
     r.post("/refresh", refresh)         # look for new reports: rebuild the page
+    r.get("/thumbs", thumbs)            # → {dir: data: URI}: the thumbnails the page left out
 
 
 def _report(req) -> Path:
@@ -71,3 +73,9 @@ def refresh(req):
     """Touch the page's own source: the server sees a change, rebuilds (scanning again) and reloads."""
     os.utime(req.full_config.source_path)
     return {"ok": True}
+
+
+def thumbs(req):
+    """The thumbnails of the groups that start closed, which the last build of this page left out
+    (prepare.py's hold_closed). The script asks once, when the first of those groups opens."""
+    return reports.HELD.get(str(Path(req.report_dir).resolve()), {})

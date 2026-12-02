@@ -1,4 +1,4 @@
-<div class="rp-reports" data-rp-ui{{ ' data-pending="1"' if pending }}>
+<div class="rp-reports" data-rp-ui>
   <div class="rp-reports-bar">
     <input class="rp-reports-filter" type="search" placeholder="Filter by title, project, tag, folder…" aria-label="Filter reports">
     <span class="rp-reports-count">{{ rows|length }} report{{ "" if rows|length == 1 else "s" }}</span>
@@ -22,7 +22,9 @@
       <li class="rp-reports-row{{ ' is-card' if g.cards }}{{ ' is-serving' if r.serving }}" data-dir="{{ r.dir }}" data-search="{{ r.search }}">
         {% if cfg.thumbnails %}
         {% if r.serving %}<a class="rp-reports-thumb" href="{{ r.serving }}" target="_blank" rel="noopener" tabindex="-1">{% else %}<div class="rp-reports-thumb">{% endif %}
-          {% if r.thumb %}<img src="{{ r.thumb }}" alt="" loading="lazy">{% else %}<span class="rp-reports-tile is-c{{ r.tile }}">{{ r.initials }}</span>{% endif %}
+          {% if r.thumb_later %}<img alt="" data-later>{% elif r.thumb %}<img src="{{ r.thumb }}" alt="" loading="lazy">
+          {% elif r.outline %}<span class="rp-reports-mini" aria-hidden="true"><b>{{ r.title }}</b>{% if r.subtitle %}<span class="rp-reports-mini-sub">{{ r.subtitle }}</span>{% endif %}<span class="rp-reports-mini-toc">{% for h in r.outline %}<span class="is-l{{ h.level }}">{{ h.text }}</span>{% endfor %}</span></span>
+          {% else %}<span class="rp-reports-tile is-c{{ r.tile }}">{{ r.initials }}</span>{% endif %}
         {% if r.serving %}</a>{% else %}</div>{% endif %}
         {% if r.confluence %}{% set cf_tip = "On Confluence" ~ (" (v" ~ r.confluence.version ~ ")" if r.confluence.version else "") %}{% if r.confluence.url %}<a class="rp-reports-cf" href="{{ r.confluence.url }}" target="_blank" rel="noopener" title="{{ cf_tip }}: open the page" aria-label="{{ cf_tip }}"></a>{% else %}<span class="rp-reports-cf" title="{{ cf_tip }}, page {{ r.confluence.page_id }} (set [confluence] site for a link)"></span>{% endif %}{% endif %}
         {% endif %}
