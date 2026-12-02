@@ -1,6 +1,6 @@
 name = "reports"
 kind = "block"
-summary = "An index of every report under [hub] roots, most recent first, with labels; served, it re-serves, stops or opens them. `rapport hub` serves a page of it."
+summary = "An index of every report under [hub] roots, most recent first, with labels; starred ones on top. A click opens a report's last build read-only; served, the page serves, stops or opens a report's folder. `rapport hub` serves a page of it."
 body = "none"
 enabled = false           # it starts servers and opens folders: on where you want it ([modules.reports] enabled = true)
 
@@ -22,7 +22,7 @@ doc = "Front matter statuses not worth a label, since most reports have them (ca
 type = "list"
 items = "string"
 default = ["serving", "today", "week"]
-doc = "Groups shown as cards with a large thumbnail; the others are a list with a small one. Groups: serving, today, week, month, older."
+doc = "Groups shown as cards with a large thumbnail; the others are a list with a small one. Groups: serving, today, week, month, older. The Starred group above them is always cards and always open."
 
 [config.thumbnails]
 type = "bool"

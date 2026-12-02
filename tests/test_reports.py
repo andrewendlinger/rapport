@@ -186,6 +186,184 @@ def test_routes_serve_stop_and_refuse(tree):
         httpd.server_close()
 
 
+def hub_page(home: Path) -> Path:
+    """The hub page of a tree: roots ~/work, the page itself in ~/hub (where `rapport list` looks for stars)."""
+    write(home / ".config/rapport/config.toml",
+          '[hub]\nroots = ["~/work"]\ndir = "~/hub"\n\n[serve]\nport = 0\nopen_browser = false\n')
+    return make(home, "hub", HUB, "::: reports\n:::\n")
+
+
+@pytest.fixture
+def hub_server():
+    """Serve a hub page: (its url, the app)."""
+    started = []
+
+    def start(hub: Path):
+        httpd, app, url, cfg = make_server(hub, port=0, pinned=True)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        started.append(httpd)
+        return url, app
+    yield start
+    for httpd in started:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_stars_live_in_the_hub_pages_state_and_come_first(tree, hub_server, capsys):
+    import shutil
+    home, a, b, c = tree
+    hub = hub_page(home)
+    url, app = hub_server(hub)
+    api = url + "api/m/reports/"
+    assert req(api + "star", "POST", {"dir": str(a), "starred": True})[0] == 403                # needs the token
+    code, res = req(api + "star", "POST", {"dir": str(home), "starred": True}, app.token)
+    assert code == 400 and "not a report this page lists" in res["error"]
+    code, res = req(api + "star", "POST", {"dir": str(a)}, app.token)
+    assert code == 400 and "true or false" in res["error"]
+    assert not (hub / ".rapport/modules/reports.json").exists()
+    mtime = hub.joinpath("report.md").stat().st_mtime_ns
+    time.sleep(0.01)
+    assert req(api + "star", "POST", {"dir": str(a), "starred": True}, app.token) == (200, {"starred": True})
+    state = json.loads((hub / ".rapport/modules/reports.json").read_text())
+    assert list(state["starred"]) == [str(a)] and state["starred"][str(a)]            # keyed by folder, with the time
+    assert hub.joinpath("report.md").stat().st_mtime_ns > mtime                       # the page rebuilds
+    when = state["starred"][str(a)]
+    assert req(api + "star", "POST", {"dir": str(a), "starred": True}, app.token)[0] == 200
+    assert json.loads((hub / ".rapport/modules/reports.json").read_text())["starred"] == {str(a): when}   # a repeat is no-op
+    assert not any("starred" in p.read_text() for p in (a / ".rapport").rglob("*.json"))     # not in the report's own files
+    assert "starred" not in a.joinpath("report.md").read_text()
+
+    # the page: a Starred group on top holds it, once, as a card; the others keep their groups
+    assert build(hub).ok
+    html = (hub / "report.html").read_text()
+    assert html.index('data-group="starred"') < html.index('data-group="today"')
+    assert html.count(f'data-dir="{a}"') == 1
+    row = html[html.rindex("<li", 0, html.index(f'data-dir="{a}"')):html.index(f'data-dir="{a}"')]
+    assert "is-card" in row and "is-starred" in row and 'aria-pressed="true"' in html
+    assert "data-pinned" in html and html.count('aria-pressed="true" title="Remove the star"') == 1
+
+    # rapport list: starred first, marked ★; --json says so
+    capsys.readouterr()
+    assert main(["list", str(home / "work")]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert "★ First" in out[0] and out[1].strip() == "~/work/alpha/reports/first" and "★" not in "".join(out[2:])
+    assert main(["list", str(home / "work"), "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert [(r["title"], r["starred"]) for r in rows] == [("First", True), ("Lifted title", False), ("Second", False)]
+
+    # a vanished folder is ignored at once and dropped on the next write; unstarring removes
+    assert req(api + "star", "POST", {"dir": str(b), "starred": True}, app.token)[0] == 200
+    shutil.rmtree(b)
+    assert str(b) not in reports.stars(hub)
+    assert str(b) in json.loads((hub / ".rapport/modules/reports.json").read_text())["starred"]
+    assert req(api + "star", "POST", {"dir": str(c), "starred": True}, app.token)[0] == 200
+    assert set(json.loads((hub / ".rapport/modules/reports.json").read_text())["starred"]) == {str(a), str(c)}
+    assert req(api + "star", "POST", {"dir": str(a), "starred": False}, app.token) == (200, {"starred": False})
+    assert list(reports.stars(hub)) == [str(c)]
+    capsys.readouterr()
+    assert main(["modules", "state", "reports", "-C", str(hub)]) == 0
+    assert capsys.readouterr().out.strip() == f"★ {c}"
+
+
+def test_a_starred_report_that_is_serving_sits_in_starred_and_keeps_its_serving_look():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("reports_prepare", ROOT / "modules/block/reports/prepare.py")
+    prep = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(prep)
+    from datetime import datetime
+    now = datetime.now().isoformat(timespec="seconds")
+    rows = [{"active": now, "serving": "http://x/", "starred": True, "n": 0},
+            {"active": now, "serving": "http://x/", "n": 1},
+            {"active": now, "serving": None, "starred": True, "n": 2},
+            {"active": now, "serving": None, "n": 3}]
+    got = [(g["id"], [r["n"] for r in g["rows"]], g["cards"], g["open"], g.get("pinned", False))
+           for g in prep.groups(rows, cards=["serving", "today"])]
+    assert got == [("starred", [0, 2], True, True, True), ("serving", [1], True, True, False),
+                   ("today", [3], True, True, False)]
+    assert prep.groups(rows, cards=())[0]["cards"] is True              # cards however [modules.reports] cards says
+
+
+def test_agent_replies_are_counted_apart_from_open_comments(isolated_home, capsys):
+    items = [{"id": "FB-1", "status": "open"},
+             {"id": "FB-2", "status": "waiting", "thread": [{"by": "agent", "text": "Done.", "at": "2026-12-01T10:00:00Z"}]},
+             {"id": "FB-3", "status": "waiting", "thread": [{"by": "agent", "text": "Done too.", "at": "2026-12-01T10:05:00Z"},
+                                                            {"by": "reader", "text": "Thanks", "at": "2026-12-01T10:06:00Z"}]},
+             {"id": "FB-4", "status": "resolved"}]
+    d = make(isolated_home, "work/r", 'title = "Replied"', state={"feedback.json": {"items": items}})
+    one = make(isolated_home, "work/s", 'title = "One reply"', state={"feedback.json": {"items": items[1:2]}})
+    row = reports.info(d)
+    assert (row["open_feedback"], row["waiting_feedback"]) == (1, 2)             # open counts "open" only
+    assert (reports.info(one)["open_feedback"], reports.info(one)["waiting_feedback"]) == (0, 1)
+    assert reports.info(make(isolated_home, "work/t"))["waiting_feedback"] == 0
+    assert reports.flags(row) == ["1 open", "2 replies"] and reports.flags(reports.info(one)) == ["1 reply"]
+    assert main(["list", str(isolated_home / "work")]) == 0
+    out = capsys.readouterr().out
+    assert "[1 open] [2 replies]" in out and "[1 reply]" in out
+    assert main(["list", str(isolated_home / "work"), "--json"]) == 0
+    assert {r["title"]: r["waiting_feedback"] for r in json.loads(capsys.readouterr().out)} == \
+        {"Replied": 2, "One reply": 1, "t": 0}
+    write(isolated_home / ".config/rapport/config.toml", '[hub]\nroots = ["~/work"]\n')
+    hub = make(isolated_home, "hub", HUB, "::: reports\n:::\n")
+    assert build(hub).ok
+    html = (hub / "report.html").read_text()
+    assert 'class="rp-reports-label is-open" title="open comments">1 open</span>' in html
+    assert '>2 replies</span>' in html and '>1 reply</span>' in html
+    assert "The agent replied to 2 comments. Open the report to answer." in html
+    assert "The agent replied to 1 comment. Open the report to answer." in html
+
+
+def get(url, host=None):
+    """(status, headers, body) of a GET, whatever the content type."""
+    import urllib.error
+    import urllib.request
+    r = urllib.request.Request(url)
+    if host:
+        r.add_header("Host", host)
+    try:
+        with urllib.request.urlopen(r, timeout=5) as resp:
+            return resp.status, resp.headers, resp.read().decode("utf-8")
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers, e.read().decode("utf-8")
+
+
+def test_a_report_that_isnt_serving_opens_as_its_last_build_through_the_hub(tree, hub_server):
+    import urllib.parse
+    home, a, b, c = tree
+    hub = hub_page(home)
+    assert build(c).ok
+    built = (c / "report.html").read_text()
+    url, app = hub_server(hub)
+    api = url + "api/m/reports/"
+    quoted = lambda d: urllib.parse.quote(str(d), safe="")      # noqa: E731
+    # the page links an unserved report's title and picture to the route: a browser won't follow
+    # a link from an http page to a file: URL
+    code, _, page = get(url)
+    assert code == 200 and page.count(f'href="/api/m/reports/static?dir={quoted(c)}"') == 2
+    assert "file://" not in page
+    # the hub's static copy (no server, so no route) links the file itself, for a report that was built
+    assert (hub / "report.html").read_text().count(f'href="{c.joinpath("report.html").as_uri()}"') == 2
+    assert 'href="file://' in (hub / "report.html").read_text() and (hub / "report.html").read_text().count("file://") == 2
+
+    code, headers, body = get(api + "static?dir=" + quoted(c))               # no token: GET is read-only
+    assert code == 200 and headers["Content-Type"] == "text/html; charset=utf-8"
+    assert "Lifted title" in body and body.index("Lifted title") < body.index('class="rp-static-note"')
+    assert "Read-only copy, built" in body and "press <b>Serve</b> on the hub" in body
+    assert body.index('class="rp-static-note"') < body.rindex("</body>") and body.rstrip().endswith("</html>")
+    assert (c / "report.html").read_text() == built                             # the file itself stays clean
+    # the copy's scripts must not reach the hub: a sandbox with an opaque origin, no allow-same-origin
+    csp = headers["Content-Security-Policy"]
+    assert csp.startswith("sandbox ") and "allow-same-origin" not in csp and "allow-scripts" in csp
+    # only folders the page lists, and the server's host rule applies
+    for bad in (quoted(home), quoted(hub), ""):
+        assert get(api + "static?dir=" + bad)[0] == 400
+    assert get(api + "static")[0] == 400
+    assert get(api + "static?dir=" + quoted(c), host="evil.example:80")[0] == 403
+    # never built: a short page that says so, and that Serve builds it
+    code, headers, body = get(api + "static?dir=" + quoted(a))
+    assert code == 404 and "No built copy yet" in body and "<b>Serve</b>" in body and str(a) in body
+    assert "default-src 'none'" in headers["Content-Security-Policy"]
+
+
 def test_module_is_off_unless_switched_on(isolated_home):
     d = make(isolated_home, "r", body="::: reports\n:::\n")
     res = build(d)

@@ -38,7 +38,7 @@ from pathlib import Path
 from . import ROOT, history
 from . import config as config_mod
 from .build import build
-from .routes import Request, mount
+from .routes import Request, Response, mount
 from .schema import load_core_tree
 from .store import Corrupt, module_store
 from .util import STATE_FILE, NotFound, RapportError, atomic_write, ensure_state_dir, read_state, state_dir, unique
@@ -272,12 +272,14 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # quiet
         pass
 
-    def _send(self, code: int, body: bytes, ctype: str) -> None:
+    def _send(self, code: int, body: bytes, ctype: str, headers: dict | None = None) -> None:
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
 
@@ -331,10 +333,15 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, b"not found", "text/plain")
 
     def _answer(self, fn) -> None:
-        """fn()'s result as JSON; its errors as {"error": …}: 404 for NotFound, 400 for any other
-        RapportError (refused input), 500 for a broken state file or a bug (traceback to the log)."""
+        """fn()'s result as JSON (a Response as it is); its errors as {"error": …}: 404 for NotFound,
+        400 for any other RapportError (refused input), 500 for a broken state file or a bug
+        (traceback to the log)."""
         try:
-            self._json(fn())
+            res = fn()
+            if isinstance(res, Response):
+                self._send(res.status, res.data(), res.content_type, res.headers)
+            else:
+                self._json(res)
         except NotFound as e:
             self._json({"error": str(e)}, 404)
         except Corrupt as e:

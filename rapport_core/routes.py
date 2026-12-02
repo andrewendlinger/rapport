@@ -2,7 +2,7 @@
 
 server.py defines routes(r) and registers handlers with r.get / post / put /
 patch / delete(path, fn). They answer under /api/m/<module>/. A handler takes
-a Request and returns something JSON-serialisable. The server checks the Host
+a Request and returns something JSON-serialisable, or a Response. The server checks the Host
 header, the session token (every method but GET) and the body before any
 handler runs, so a module never has to. Routes come from the registry of the
 last successful build: an edit to server.py applies on the next rebuild.
@@ -115,6 +115,20 @@ class Router:
 
 
 @dataclass
+class Response:
+    """A handler's answer that isn't JSON: a page or a file. `body` is bytes or text, `headers`
+    are added to the server's own (Cache-Control, X-Content-Type-Options). The route still
+    sits behind the Host and token checks like any other."""
+    body: bytes | str
+    content_type: str = "text/html; charset=utf-8"
+    status: int = 200
+    headers: dict | None = None
+
+    def data(self) -> bytes:
+        return self.body.encode("utf-8") if isinstance(self.body, str) else bytes(self.body)
+
+
+@dataclass
 class Request:
     """What a handler gets: the request, and what the last successful build knows."""
     method: str
@@ -128,6 +142,7 @@ class Request:
     report_dir: Path
     Refused = Refused       # raise req.Refused("…") → 400
     NotFound = NotFound     # raise req.NotFound("…") → 404
+    Response = Response     # return req.Response(html) for a page instead of JSON
 
     @property
     def version(self) -> int:

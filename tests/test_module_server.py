@@ -198,6 +198,36 @@ def test_handler_errors_answer_500_with_a_traceback_in_the_log(served, capsys):
     assert code == 500 and "is not valid JSON" in body["error"]
 
 
+PAGES = '''
+def routes(r):
+    r.get("/page", page)
+    r.get("/missing", missing)
+
+
+def page(req):
+    return req.Response("<p>h\\u00e9llo</p>", headers={"Content-Security-Policy": "sandbox", "X-Extra": "1"})
+
+
+def missing(req):
+    return req.Response(b"nope", "text/plain", status=404)
+'''
+
+
+def test_a_handler_can_answer_with_a_page_instead_of_json(served):
+    import urllib.error
+    import urllib.request
+    d, app, url = served(files=module_files("r", PAGES))
+    with urllib.request.urlopen(url + "api/m/notes/page", timeout=5) as resp:
+        assert resp.status == 200 and resp.headers["Content-Type"] == "text/html; charset=utf-8"
+        assert resp.headers["Content-Security-Policy"] == "sandbox" and resp.headers["X-Extra"] == "1"
+        assert resp.headers["Cache-Control"] == "no-store" and resp.headers["X-Content-Type-Options"] == "nosniff"
+        assert resp.read().decode("utf-8") == "<p>h\u00e9llo</p>"
+    with pytest.raises(urllib.error.HTTPError) as err:
+        urllib.request.urlopen(url + "api/m/notes/missing", timeout=5)
+    assert err.value.code == 404 and err.value.headers["Content-Type"] == "text/plain" and err.value.read() == b"nope"
+    assert req(url + "api/m/notes/page", host="evil.example:80")[0] == 403      # the same checks first
+
+
 # ── state ─────────────────────────────────────────────────────────────────────── #
 def test_state_revisions_show_in_meta_including_writes_from_outside(served):
     d, app, url = served()
