@@ -194,14 +194,23 @@ class Repo:
     def exists(self) -> bool:
         return (self.dir / "HEAD").is_file()
 
+    def guard(self) -> None:
+        """Never through a symlink: a committed `.rapport/history -> ../.git` (or a linked .rapport)
+        would make another repository the history, the project's own included: its config
+        rewritten, a commit on its branch. The work tree is resolved, so any link below it shows."""
+        if self.dir.resolve() != self.dir:
+            raise GitError(f"{self.dir} leads elsewhere through a symlink, so no history is kept there")
+
     def locked(self):
         """One snapshot at a time across threads (the server's) and processes (the CLI resolving
         while the server starts a round): store.py's lock, on .rapport/history.lock."""
+        self.guard()
         return StateFile(self.work, HISTORY_DIR, LOCK_FILE).locked()
 
     def run(self, *args: str, input: str | None = None, check: bool = True) -> subprocess.CompletedProcess:
         if not git_available():
             raise NoGit("git not found")
+        self.guard()
         cmd = ["git", f"--git-dir={self.dir}", f"--work-tree={self.work}", *FLAGS, *args]
         try:
             res = subprocess.run(cmd, input=input, capture_output=True, encoding="utf-8", errors="replace",
@@ -221,6 +230,7 @@ class Repo:
     def init(self) -> None:
         if not git_available():
             raise NoGit("git not found")
+        self.guard()
         res = subprocess.run(["git", "init", "-q", "--bare", "--template=", str(self.dir)], capture_output=True,
                              encoding="utf-8", errors="replace", env=_env(), cwd=self.work, timeout=TIMEOUT)
         if res.returncode:
@@ -237,6 +247,9 @@ class Repo:
             text = path.read_text(encoding="utf-8")
         except (OSError, ValueError):
             text = ""
+        if text.strip() and not re.search(r"(?mi)^\s*bare\s*=\s*true\s*$", text):
+            raise GitError(f"{path} isn't a config rapport wrote (it isn't bare), so it is left alone; "
+                           f"move {self.dir} away to start a new history")
         probed = dict(re.findall(rf"(?mi)^\s*({'|'.join(PROBED)})\s*=\s*(true|false)\s*$", text))
         probed = {k.lower(): v.lower() for k, v in probed.items()}
         want = ("[core]\n\trepositoryformatversion = 0\n\tbare = true\n\tlogallrefupdates = true\n"
@@ -253,16 +266,30 @@ class Repo:
             return None
         return Head(*res.stdout.split())
 
-    def stage(self, files: list[str]) -> str:
-        """Make the index exactly these files, as they are now; the tree it makes."""
+    def stage(self, files: list[str], follow=()) -> str:
+        """Make the index exactly these files, as they are now; the tree it makes. A path in
+        `follow` that is a symlink is kept as the text it leads to (report.md linked from
+        elsewhere: a link alone would make a history without the report's text)."""
         tracked = {f for f in self.git("ls-files", "-z").split("\0") if f}
         gone = sorted(tracked - set(files))
         if gone:
             self.git("rm", "--cached", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul",
                      input="\0".join(gone))
-        if files:
-            self.git("add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul", input="\0".join(files))
+        linked = [f for f in files if f in follow and (self.work / f).is_symlink() and (self.work / f).is_file()]
+        plain = [f for f in files if f not in linked]
+        if plain:
+            self.git("add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul", input="\0".join(plain))
+        for f in linked:
+            blob = self.git("hash-object", "-w", "--stdin", input=(self.work / f).read_text(encoding="utf-8")).strip()
+            self.git("update-index", "--add", "--cacheinfo", f"100644,{blob},{f}")
+        missing = sorted(set(files) - {f for f in self.git("ls-files", "-z").split("\0") if f})
+        if missing:     # git passes over a file in a nested repository without a word
+            warn(f"git wouldn't add {', '.join(missing)} (inside another git repository?), so the history "
+                 "doesn't hold them", "missing")
         return self.git("write-tree").strip()
+
+    def stage_sources(self, s: Settings) -> str:
+        return self.stage(sources(self.work, s), follow=(s.source,))
 
     def commit(self, tree: str, parent: str | None, message: str) -> str:
         sha = self.git("commit-tree", "--no-gpg-sign", tree, *(["-p", parent] if parent else []),
@@ -278,7 +305,7 @@ class Repo:
         self.sanitize()
         head = self.head()
         if head is None and kind != "create":
-            tree = self.stage(sources(self.work, s))
+            tree = self.stage_sources(s)
             version = read_state(self.work).get("version", 1)
             msg = message(f"History starts here, at v{version}", "", trailers(self.work, "start"))
             head = Head(self.commit(tree, None, msg), tree)
@@ -288,7 +315,7 @@ class Repo:
                  if_changed: bool = False) -> str | None:
         """Commit the sources as they are now (the lock held). None: unchanged and if_changed."""
         head = self.ready(s, kind)
-        tree = self.stage(sources(self.work, s))
+        tree = self.stage_sources(s)
         if if_changed and head and tree == head.tree:
             return None
         return self.commit(tree, head.commit if head else None, message(subject, body, tags or trailers(self.work, kind)))
@@ -523,9 +550,14 @@ def cli(args, report_dir: Path) -> int:
     refs = list(getattr(args, "refs", None) or [])
     if refs and Path(refs[-1]).expanduser().is_dir():       # `history show v3 ./reports/q3`
         report_dir = Path(refs.pop()).expanduser().resolve()
-    cfg, _ = config_mod.load_for_report(report_dir, getattr(args, "set", None))
-    s = settings(report_dir, cfg)
     repo = Repo(report_dir)
+    try:
+        cfg, _ = config_mod.load_for_report(report_dir, getattr(args, "set", None))
+    except RapportError:
+        if not repo.exists():
+            raise
+        cfg = None          # broken front matter, say: just when a restore is wanted most
+    s = settings(report_dir, cfg)
     action = args.action or "list"
     takes = {"list": (0, 0), "show": (1, 1), "diff": (0, 2), "restore": (1, 1), "save": (0, 0)}[action]
     if not takes[0] <= len(refs) <= takes[1]:
@@ -603,34 +635,57 @@ def _diff(repo: Repo, s: Settings, refs: list[str]) -> int:
     else:
         with repo.locked():         # the sources as they are now, staged like a snapshot (not committed)
             repo.sanitize()
-            repo.stage(sources(repo.work, s))
+            repo.stage_sources(s)
             out = repo.git("diff", "--cached", *DIFF, a)
         what = f"{refs[0] if refs else 'the last snapshot'} → now"
     print(f"{what}\n\n{out.strip(chr(10))}" if out.strip() else f"{what}: no difference")
     return 0
 
 
+def owned(path: str, s: Settings) -> bool:
+    """What a restore may write or delete: the report's own files. The history also holds the
+    approved writing rules (rapport-learned.toml) and files the build read elsewhere in the
+    folder (a project's docs/ beside report.md), but a restore leaves those as they are."""
+    return path in (s.source, "rapport.toml") or path.split("/", 1)[0] in SOURCE_DIRS
+
+
 def _restore(repo: Repo, s: Settings, ref: str) -> int:
     with repo.locked():
         head = repo.ready(s, "restore")
         target = repo.resolve(ref)
-        tree = repo.stage(sources(repo.work, s))
+        tree = repo.stage_sources(s)
         saved = None
         if tree != head.tree:       # never lose work: what's there now becomes a snapshot first
             saved = repo.commit(tree, head.commit, message(f"Edits before restoring {ref}", "",
                                                            trailers(repo.work, "edit")))
             head = Head(saved, tree)
-        target_tree = repo.git("rev-parse", f"{target}^{{tree}}").strip()
-        if target_tree == head.tree:
-            print(f"nothing to restore: the sources are as in {ref} ({target[:7]}) already")
+        status = repo.git("diff", "--name-status", "--no-renames", "-z", head.commit, target).split("\0")
+        changes = list(zip(status[0::2], status[1::2]))
+        others = [p for _, p in changes if not owned(p, s)]
+        writes = [p for st, p in changes if owned(p, s) and st != "D"]
+        deletes = [p for st, p in changes if owned(p, s) and st == "D" and p != s.source]
+        left = f"; left as they are: {', '.join(others)}" if others else ""
+        if not writes and not deletes:
+            print(f"nothing to restore: the report's files are as in {ref} ({target[:7]}) already{left}")
             return 0
-        changed = [f for f in repo.git("diff", "--name-only", "--no-renames", "-z", head.commit, target).split("\0")
-                   if f]
-        res = repo.run("read-tree", "-m", "-u", head.commit, target, check=False)
-        if res.returncode:      # it never overwrites a file the history doesn't hold
-            raise RapportError(f"restore stopped, nothing changed: {(res.stderr or res.stdout).strip()}\n"
-                               "That file isn't in the history (too large, or not a source); move it away "
-                               "and restore again")
+        held = set(repo.git("ls-files", "-z").split("\0"))
+        clash = [p for p in writes if p not in held and ((repo.work / p).exists() or (repo.work / p).is_symlink())]
+        if clash:       # never overwrite a file the history doesn't hold
+            raise RapportError(f"restore stopped, nothing changed: {', '.join(clash)} isn't in the history (too "
+                               "large, or not a source); move it away and restore again")
+        through = []    # report.md linked from elsewhere, held as text: written through the link
+        if s.source in writes and (repo.work / s.source).is_symlink() \
+                and repo.git("ls-tree", target, "--", s.source).startswith("100"):
+            through = [s.source]
+        if deletes:
+            repo.git("rm", "-q", "--pathspec-from-file=-", "--pathspec-file-nul", input="\0".join(deletes))
+        plain = [p for p in writes if p not in through]
+        if plain:
+            repo.git("checkout", target, "--pathspec-from-file=-", "--pathspec-file-nul", input="\0".join(plain))
+        for p in through:
+            (repo.work / p).write_text(repo.git("cat-file", "blob", f"{target}:{p}"), encoding="utf-8")
+            repo.git("update-index", "--cacheinfo", f"100644,{repo.git('rev-parse', f'{target}:{p}').strip()},{p}")
+        new_tree = repo.git("write-tree").strip()
         m = VERSION_RE.fullmatch(ref.strip())
         what = f"restored v{m.group(1)}" if m else f"restored {target[:7]}"
         # a version of its own: the page's version matches its content, and it ends the agent's
@@ -643,9 +698,9 @@ def _restore(repo: Repo, s: Settings, ref: str) -> int:
             if "pass" in data:
                 data.pop("pass")
                 fb.save(data)
-        sha = repo.commit(target_tree, head.commit, message(
+        sha = repo.commit(new_tree, head.commit, message(
             f"v{version}: {what}", "", trailers(repo.work, "restore", version, extra={"Rapport-Restored": target})))
-    print(f"{what} ({target[:7]}) → v{version}: {', '.join(changed)}")
+    print(f"{what} ({target[:7]}) → v{version}: {', '.join(writes + deletes)}{left}")
     print(f"snapshot {sha[:7]}; the state before it is {head.commit[:7]}"
           f"{' (your edits, saved first)' if saved else ''}: `rapport history restore {head.commit[:7]}` "
           "brings it back")

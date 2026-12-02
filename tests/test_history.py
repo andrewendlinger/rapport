@@ -368,3 +368,90 @@ def test_concurrent_snapshots_queue_up(report, capsys):
     assert len(subjects) == 10 and sorted(subjects[:8]) == sorted([f"process {i}" for i in range(3)]
                                                                  + [f"thread {i}" for i in range(5)])
     assert Repo(d).git("rev-list", "--merges", "HEAD") == ""      # one line of history
+
+
+# ── review fixes ───────────────────────────────────────────────────────────── #
+def test_restore_touches_only_what_the_report_owns(report, capsys):
+    """Files the build read elsewhere in the folder (a project's docs/) and the approved
+    writing rules are in the history, but a restore never writes or deletes them."""
+    d = report(SRC, {"reports/r/docs/fig.gif": GIF, "reports/r/assets/old.gif": GIF})
+    run(capsys, "build", str(d))
+    first = Repo(d).log()[0]["rev"]
+    write(d / "report.md", SRC + "\n![fig](docs/fig.gif)\n")
+    write(d / "rapport-learned.toml", '[[learned]]\nrule = "Say we"\n')
+    write(d / "assets/new.gif", "GIF89a new")
+    run(capsys, "build", str(d))
+    assert {"docs/fig.gif", "rapport-learned.toml", "assets/new.gif"} <= set(tracked(d))
+    code, out = run(capsys, "history", "restore", first, "-C", str(d))
+    assert code == 0, out
+    assert (d / "report.md").read_text() == SRC and not (d / "assets/new.gif").exists()
+    assert (d / "assets/old.gif").exists()
+    assert (d / "docs/fig.gif").read_bytes() == GIF and (d / "rapport-learned.toml").exists()
+    assert "left as they are: docs/fig.gif, rapport-learned.toml" in out
+
+
+def test_a_symlinked_history_is_refused(report, capsys, tmp_path):
+    """A committed .rapport/history -> ../.git must not turn the project's repo into a history."""
+    d = report(SRC)
+    proj = d.parent.parent
+    git(proj, "init", "-q")
+    git(proj, "remote", "add", "origin", "https://example.com/x.git")
+    git(proj, "add", "-A")
+    git(proj, "commit", "-qm", "project")
+    before = [(proj / ".git" / f).read_bytes() for f in ("config", "index")] + [git(proj, "rev-parse", "HEAD")]
+    state_dir(d).mkdir()
+    (state_dir(d) / "history").symlink_to(Path("../../../.git"))
+    code, out = run(capsys, "build", str(d))
+    assert code == 0 and "warning: history:" in out
+    assert [(proj / ".git" / f).read_bytes() for f in ("config", "index")] + [git(proj, "rev-parse", "HEAD")] == before
+    # the state folder itself a symlink: nothing made through it
+    other = report(SRC, name="s")
+    (tmp_path / "elsewhere").mkdir()
+    (other / ".rapport").symlink_to(tmp_path / "elsewhere")
+    assert run(capsys, "build", str(other))[0] == 0
+    assert not (tmp_path / "elsewhere" / "history").exists()
+
+
+def test_a_config_that_isnt_ours_is_left_alone(report, capsys):
+    d = report(SRC)
+    config = state_dir(d) / "history" / "config"
+    git(d, "init", "-q", "--bare", str(config.parent))
+    theirs = "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://example.com/x.git\n"
+    write(config, theirs)
+    code, out = run(capsys, "build", str(d))
+    assert code == 0 and "warning: history:" in out and config.read_text() == theirs
+
+
+def test_history_works_when_the_config_doesnt_load(report, capsys):
+    d = report(SRC)
+    run(capsys, "build", str(d))
+    good = Repo(d).log()[0]["rev"]
+    write(d / "report.md", "+++\ntitle = \n+++\n" + SRC)           # broken front matter
+    code, out = run(capsys, "history", "-C", str(d))
+    assert code == 0 and "start" in out
+    code, out = run(capsys, "history", "restore", good, "-C", str(d))
+    assert code == 0 and (d / "report.md").read_text() == SRC
+
+
+def test_a_source_git_wont_add_is_named(report, capsys):
+    d = report(SRC + "\n![logo](vendor/lib/logo.gif)\n", {"reports/r/vendor/lib/logo.gif": GIF})
+    git(d / "vendor" / "lib", "init", "-q")                         # a nested repository
+    code, out = run(capsys, "build", str(d))
+    assert code == 0 and "vendor/lib/logo.gif" in out and "warning: history:" in out
+
+
+def test_a_symlinked_report_md_keeps_its_text(report, capsys, isolated_home):
+    """report.md linked to a file elsewhere: the history holds the text, and a restore writes
+    the text through the link."""
+    real = write(isolated_home / "notes" / "q3.md", SRC)
+    d = report("x\n")
+    (d / "report.md").unlink()
+    (d / "report.md").symlink_to(real)
+    run(capsys, "build", str(d))
+    first = Repo(d).log()[0]["rev"]
+    assert Repo(d).git("show", "HEAD:report.md") == SRC
+    write(real, SRC + "\nMore.\n")
+    run(capsys, "build", str(d))
+    assert "+More." in Repo(d).git("show", "HEAD")
+    assert run(capsys, "history", "restore", first, "-C", str(d))[0] == 0
+    assert (d / "report.md").is_symlink() and real.read_text() == SRC
